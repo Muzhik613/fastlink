@@ -1,0 +1,12 @@
+[
+  { "id": 1, "priority": 1, "action": { "type": "block" },
+    "condition": { "urlFilter": "||connect.facebook.net^*fbevents" } },
+  { "id": 2, "priority": 1, "action": { "type": "block" },
+    "condition": { "urlFilter": "||connect.facebook.net/signals/" } },
+  { "id": 3, "priority": 1, "action": { "type": "block" },
+    "condition": { "regexFilter": "^https?://([a-z0-9-]+\\.)*facebook\\.(com|net)/tr(/|\\?|$)" } },
+  { "id": 4, "priority": 1, "action": { "type": "block" },
+    "condition": { "regexFilter": "^https?://([a-z0-9-]+\\.)*facebook\\.com/privacy_sandbox/pixel/" } },
+  { "id": 5, "priority": 1, "action": { "type": "block" },
+    "condition": { "urlFilter": "||capig.", "resourceTypes": ["script", "xmlhttprequest", "ping", "image", "other"] } }
+]

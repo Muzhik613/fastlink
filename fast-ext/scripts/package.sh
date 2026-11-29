@@ -50,6 +50,7 @@ INCLUDE=(
   onboarding.js
   sidepanel.html
   sidepanel.js
+  rules
   src
   icons/icon-16.png
   icons/icon-32.png
