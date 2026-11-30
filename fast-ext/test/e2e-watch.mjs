@@ -36,7 +36,19 @@ window.fireKept = (b) => { try { new ko('Tack', { body: b }); } catch {} };
 window.fireGlobal = (b) => { try { new Notification('Tack', { body: b }); } catch {} };
 if (location.search.includes('early')) fireKept('at start');
 </script></body></html>`;
+// fedex.com guest-verification shape: 6 × type=tel maxlength=1 ids pin1..pin6, focus moves
+// on input (?keyup: on keyup; ?nokeys: key presses never reach the boxes).
+const OTP_PAGE = `<!doctype html><html><body><p>Enter code</p><div class=pins>${[1, 2, 3, 4, 5, 6].map((i) => `<span><input type=tel maxlength=1 style="width:40px" id=pin${i} autocomplete=one-time-code></span>`).join('')}</div><input id=email type=email placeholder=Email><script>
+const q = location.search;
+const pins = [...document.querySelectorAll('.pins input')];
+pins.forEach((el, i) => {
+  if (q.includes('nokeys')) el.addEventListener('keydown', (e) => e.preventDefault());
+  el.addEventListener('input', () => { el.value = el.value.replace(/\\D/g, '').slice(-1); if (el.value && !q.includes('keyup')) pins[i + 1]?.focus(); });
+  el.addEventListener('keyup', (e) => { if (q.includes('keyup') && /^\\d$/.test(e.key)) pins[i + 1]?.focus(); });
+});
+</script></body></html>`;
 const srv = http.createServer((req, res) => {
+  if (req.url.startsWith('/otp')) { res.writeHead(200, { 'content-type': 'text/html' }); res.end(OTP_PAGE); return; }
   if (req.url.startsWith('/notify')) { res.writeHead(200, { 'content-type': 'text/html' }); res.end(NOTIFY_PAGE); return; }
   if (req.url.startsWith('/api/cart')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ cart: [1, 2, 3], q: req.url, auth: req.headers.authorization })); return; }
   res.writeHead(200, { 'content-type': 'text/html' }); res.end(PAGE);
@@ -219,6 +231,28 @@ try {
   check('other origin → both ended', cross.filter((e) => e.kind === 'ended' && /left http:\/\/127\.0\.0\.1/.test(e.reason)).length === 2, JSON.stringify(cross.filter((e) => e.kind === 'ended')));
   check('nothing captured from the other origin', !cross.some((e) => /localhost/.test(e.url || '')));
   await call('fast_nav', { tabId, url: `http://127.0.0.1:${PORT}/page?quiet`, noSnapshot: true });
+
+  // split one-time-code boxes: fast_type of the whole code into the first box fills each box
+  const focusPin = (id) => pageEval(`chrome.scripting.executeScript({ target: { tabId: ${tabId} }, func: (id) => { document.getElementById(id).focus(); return document.activeElement.id; }, args: ['${id}'] }).then((r) => r[0].result)`);
+  const pinValues = async () => (await pageEval(`chrome.scripting.executeScript({ target: { tabId: ${tabId} }, func: () => [1,2,3,4,5,6].map((i) => document.getElementById('pin' + i).value).join(',') }).then((r) => r[0].result)`)).result?.result?.value;
+  for (const v of ['', '?keyup', '?nokeys']) {
+    await call('fast_nav', { tabId, url: `http://127.0.0.1:${PORT}/otp${v}`, noSnapshot: true });
+    await focusPin('pin1');
+    const t = await call('fast_type', { tabId, text: '343756' });
+    const vals = await pinValues();
+    check(`otp${v}: 343756 into pin1 fills all six`, vals === '3,4,3,7,5,6' && t.result?.verified === true, JSON.stringify([vals, t.result || t.error]));
+    if (v === '?nokeys') check('otp?nokeys: says the keys did not land', t.result?.keyPresses === false, JSON.stringify(t.result));
+  }
+  await focusPin('pin4');
+  const tc = await call('fast_type', { tabId, text: '112233', clear: true });
+  check('otp: clear:true from any box refills all six', (await pinValues()) === '1,1,2,2,3,3' && tc.result?.verified === true, JSON.stringify(tc.result || tc.error));
+  await focusPin('pin3');
+  const tl = await call('fast_type', { tabId, text: '343756' });
+  check('otp: too long from box 3 → refused, nothing typed', tl.result?.code === 'code_longer_than_boxes' || /do not fit/.test(JSON.stringify(tl)), JSON.stringify(tl));
+  await call('fast_nav', { tabId, url: `http://127.0.0.1:${PORT}/otp`, noSnapshot: true });
+  await pageEval(`chrome.scripting.executeScript({ target: { tabId: ${tabId} }, func: () => document.getElementById('email').focus() })`);
+  const te = await call('fast_type', { tabId, text: 'ab12' });
+  check('otp: a normal field beside the boxes types normally', te.result?.verified === true && !te.result?.codeBoxes, JSON.stringify(te.result || te.error));
 
   // a notify watch survives a trip to another origin and re-attaches on the way back
   const fire = (how, b) => pageEval(`chrome.scripting.executeScript({ target: { tabId: ${tabId} }, world: 'MAIN', func: (h, b) => window[h](b), args: ['${how}', '${b}'] }).then(() => 1)`);

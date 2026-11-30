@@ -392,6 +392,107 @@ async function typeKeys(tabId, text, lenBefore, isPassword) {
   return { keys: true };
 }
 
+// ---- split one-time-code boxes -------------------------------------------------
+// fedex.com guest verification (boss 11-29): 6 × <input type=tel maxlength=1 id=pin1..6>,
+// each moving focus to the next on input. Typed as one stream, the first key auto-advanced
+// focus, the "did the key land" check then read the NEXT (empty) box, decided keys do not
+// reach the page and insertText-ed the whole code into box 2: 3,3,3,7,7,_ for 343756.
+// Here each character gets its own box: focus it, one real key press, read that box back;
+// a key that did not land (a window not in front) → that box and the rest get an editing
+// insert (execCommand insertText: beforeinput/input like typing), never a key again (a
+// queued key landing late would double up). The group is read back at the end.
+
+// Isolated world, the focused field's frame: is the focused <input> one box of a group of
+// 4-10 one-character boxes (maxlength 1, or narrow with no maxlength) with no other inputs
+// beside them? Keeps the boxes for otpBoxInFrame. → {count, index, password} or null.
+export function otpGroupInFrame() {
+  let a = document.activeElement;
+  for (let d = 0; d < 20 && a && a.shadowRoot && a.shadowRoot.activeElement; d++) a = a.shadowRoot.activeElement;
+  if (!a || a.tagName !== 'INPUT') return null;
+  const box = (el) => {
+    const t = (el.getAttribute('type') || 'text').toLowerCase();
+    if (!/^(text|tel|number|password)$/.test(t) || el.disabled || el.readOnly) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && (el.maxLength === 1 || (el.maxLength < 0 && r.width <= 64));
+  };
+  if (!box(a)) return null;
+  for (let p = a.parentElement, d = 0; p && d < 6; p = p.parentElement, d++) {
+    const all = [...p.querySelectorAll('input')].filter((el) => el.type !== 'hidden' && el.getBoundingClientRect().width > 0);
+    if (all.length > 10) return null;
+    if (all.length < 4) continue;
+    if (!all.every(box)) return null;
+    globalThis.__fastlinkOtp = all;
+    return { count: all.length, index: all.indexOf(a), password: all.some((el) => el.type === 'password') };
+  }
+  return null;
+}
+
+// One step on the kept boxes: 'focus' box i (its content selected, so a key replaces it),
+// 'insert' ch into box i, 'value' of box i, 'values' of all, 'clear' all (then box 0 focused).
+export function otpBoxInFrame(i, op, ch) {
+  const els = globalThis.__fastlinkOtp || [];
+  const el = els[i];
+  if (op === 'values') return els.map((e) => (e.isConnected ? String(e.value || '') : null));
+  if (op === 'clear') {
+    for (const e of els) { if (!e.value) continue; e.focus(); e.select(); document.execCommand('delete'); if (e.value) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, ''); e.dispatchEvent(new Event('input', { bubbles: true })); } }
+    els[0]?.focus();
+    return els.every((e) => !e.value);
+  }
+  if (!el || !el.isConnected) return null;
+  if (op === 'value') return String(el.value || '');
+  el.focus();
+  if (el.value) el.select();
+  if (op === 'insert') {
+    if (!document.execCommand('insertText', false, ch) || el.value !== ch) {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ch);
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ch }));
+    }
+    return String(el.value || '');
+  }
+  return document.activeElement === el;
+}
+
+// → a fast_type result, or null when the focused field is not one box of such a group.
+async function typeOtp(tabId, frameId, text, clear) {
+  const run = async (func, args = []) => {
+    try { const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId || 0] }, world: 'ISOLATED', func, args }); return r ? r.result : null; } catch { return null; }
+  };
+  const g = await run(otpGroupInFrame);
+  if (!g) return null;
+  const chars = Array.from(text);
+  const start = clear ? 0 : g.index;
+  if (start + chars.length > g.count) {
+    return {
+      error: `fast_type: the focused field is box ${g.index + 1} of ${g.count} one-character code boxes, and ${chars.length} characters do not fit from box ${start + 1}, so nothing was typed`,
+      code: 'code_longer_than_boxes',
+      hint: `focus the first box and type the code there, or fast_type {text, clear:true} to refill all ${g.count} boxes from the first`,
+    };
+  }
+  if (clear) await run(otpBoxInFrame, [0, 'clear']);
+  let keys = true, pressed = 0;
+  for (let i = 0; i < chars.length; i++) {
+    const idx = start + i, ch = chars[i];
+    if (await run(otpBoxInFrame, [idx, 'focus']) === null) break;
+    let v = null;
+    if (keys) {
+      await keyPress(tabId, ch);
+      v = await run(otpBoxInFrame, [idx, 'value']);
+      if (v === ch) { pressed++; continue; }
+      if (v === '') keys = false;   // the key did not reach the page: no more keys
+    }
+    await run(otpBoxInFrame, [idx, 'insert', ch]);
+  }
+  const values = (await run(otpBoxInFrame, [0, 'values'])) || [];
+  const got = values.slice(start, start + chars.length).join('');
+  const shown = g.password ? values.map((v) => (v ? '•' : '')) : values;
+  const out = {
+    typed: chars.length, codeBoxes: { boxes: g.count, from: start + 1, values: shown },
+    ...(pressed === chars.length ? {} : { keyPresses: pressed > 0 ? 'partial' : false, note: `${chars.length - pressed} of ${chars.length} characters went in without key events (editing inserts): the key presses did not reach the page` }),
+  };
+  if (got === text) return { verified: true, ...out };
+  return { verified: false, reason: `the code boxes read ${JSON.stringify(values.join(','))} after typing, not the code sent: the page moved or dropped characters; do not submit it`, code: 'code_boxes_mismatch', ...out };
+}
+
 async function keyPress(tabId, ch) {
   if (ch === '\n' || ch === '\r') { await cdp(tabId, 'Input.insertText', { text: '\n' }); return; }
   // Letters, digits and space carry their real key codes; any other character has no
@@ -475,6 +576,13 @@ export async function typeText({ text, clear, force, allowIframe, tabId: callTab
       focused: where(el),
       hint: 'triple-click the field first (fast_click_xy {x, y, clickCount:3}) — that selects only that field\'s own contents — then fast_type {text, force:true} with no clear',
     };
+  }
+
+  // A split one-time-code group (one box per character, the page moves focus on): filled
+  // box by box, never as one stream into whatever box has focus by then.
+  if (el.editable && el.tag === 'input' && /^[A-Za-z0-9]{2,10}$/.test(text)) {
+    const otp = await typeOtp(tabId, el.frameId, text, !!clear);
+    if (otp) return otp.error ? otp : { ...otp, cleared: !!clear, forced: forced || undefined };
   }
 
   if (clear) {
