@@ -28,7 +28,16 @@ if (!location.search.includes('quiet')) {
 setInterval(() => fetch('/api/cart?i=' + (n++), { headers: { authorization: 'Bearer SECRET-' + n, 'x-app': 'test' } }), 700);
 </script></body></html>`;
 
+// Messages-for-web shape: keeps its own Notification reference from startup (only a
+// document_start hook sees it); ?early shows one while the page starts.
+const NOTIFY_PAGE = `<!doctype html><html><body>notify<script>
+const ko = Notification;
+window.fireKept = (b) => { try { new ko('Tack', { body: b }); } catch {} };
+window.fireGlobal = (b) => { try { new Notification('Tack', { body: b }); } catch {} };
+if (location.search.includes('early')) fireKept('at start');
+</script></body></html>`;
 const srv = http.createServer((req, res) => {
+  if (req.url.startsWith('/notify')) { res.writeHead(200, { 'content-type': 'text/html' }); res.end(NOTIFY_PAGE); return; }
   if (req.url.startsWith('/api/cart')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ cart: [1, 2, 3], q: req.url, auth: req.headers.authorization })); return; }
   res.writeHead(200, { 'content-type': 'text/html' }); res.end(PAGE);
 });
@@ -167,8 +176,8 @@ try {
   await sleep(2000);
   check('capture continues after reload', eventsOf('c-test-000001').length > n0);
 
-  // service-worker restart keeps watches (registry in session storage)
-  const st = await pageEval(`chrome.storage.session.get('fastlink.watches').then((o) => Object.keys(o['fastlink.watches'] || {}))`);
+  // service-worker restart keeps watches (registry in local storage)
+  const st = await pageEval(`chrome.storage.local.get('fastlink.watches').then((o) => Object.keys(o['fastlink.watches'] || {}))`);
   check('registry persisted', JSON.stringify((st.result?.result?.value || []).sort()) === JSON.stringify(['c-test-000001', 'w-test-000001']), JSON.stringify(st.result?.result?.value));
 
   // kill the service worker: the page's observer wakes a new one, events keep flowing
@@ -209,6 +218,32 @@ try {
   const cross = [...eventsOf('w-test-000003'), ...eventsOf('c-test-000003')];
   check('other origin → both ended', cross.filter((e) => e.kind === 'ended' && /left http:\/\/127\.0\.0\.1/.test(e.reason)).length === 2, JSON.stringify(cross.filter((e) => e.kind === 'ended')));
   check('nothing captured from the other origin', !cross.some((e) => /localhost/.test(e.url || '')));
+  await call('fast_nav', { tabId, url: `http://127.0.0.1:${PORT}/page?quiet`, noSnapshot: true });
+
+  // a notify watch survives a trip to another origin and re-attaches on the way back
+  const fire = (how, b) => pageEval(`chrome.scripting.executeScript({ target: { tabId: ${tabId} }, world: 'MAIN', func: (h, b) => window[h](b), args: ['${how}', '${b}'] }).then(() => 1)`);
+  const bodies = () => eventsOf('n-test-000001').filter((e) => e.kind === 'notification').map((e) => e.body);
+  await call('fast_nav', { tabId, url: `http://127.0.0.1:${PORT}/notify`, noSnapshot: true });
+  const nw = await call('fast_watch', { watchId: 'n-test-000001', tabId, notifications: true });
+  check('notify watch started', nw.result?.notifications === true, JSON.stringify(nw));
+  await fire('fireGlobal', 'one');
+  await until(() => bodies().includes('one'), 5000);
+  check('notify: first page', bodies().includes('one'), JSON.stringify(bodies()));
+  await call('fast_nav', { tabId, url: `http://localhost:${PORT}/notify`, noSnapshot: true });
+  await sleep(1000);
+  await fire('fireGlobal', 'elsewhere');
+  await sleep(1500);
+  check('notify: not ended by leaving', !eventsOf('n-test-000001').some((e) => e.kind === 'ended'), JSON.stringify(eventsOf('n-test-000001')));
+  check('notify: nothing from the other origin', !bodies().includes('elsewhere'));
+  await call('fast_nav', { tabId, url: `http://127.0.0.1:${PORT}/notify?early`, noSnapshot: true });
+  await until(() => bodies().includes('at start'), 8000);
+  check('notify: back on the site, one shown at page start is delivered', bodies().includes('at start'), JSON.stringify(bodies()));
+  await fire('fireKept', 'back');
+  await until(() => bodies().includes('back'), 5000);
+  check('notify: back on the site, the page\'s startup reference is hooked', bodies().includes('back'), JSON.stringify(bodies()));
+  check('notify: each once', bodies().length === 3, JSON.stringify(bodies()));
+  const ns = await call('fast_watch_stop', { watchId: 'n-test-000001' });
+  check('notify stop', ns.result?.stopped === true);
   await call('fast_nav', { tabId, url: `http://127.0.0.1:${PORT}/page?quiet`, noSnapshot: true });
 
   // tab close ends a watch

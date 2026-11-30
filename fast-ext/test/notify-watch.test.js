@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { notifyMatches } from '../src/actions/watch.js';
+import { notifyMatches, endsOnLeave } from '../src/actions/watch.js';
 
 // The hook file as Chrome injects it: its completion value is the JSON answer.
 const HOOK = fs.readFileSync(new URL('../src/notifyHook.js', import.meta.url), 'utf8');
@@ -69,4 +69,32 @@ test('the page-start hook is registered only on origins with a notify watch', ()
     c: { kind: 'dom', origin: 'https://x.test' }, d: { kind: 'request', origin: 'https://y.test' },
   }), ['https://messages.google.com/*']);
   assert.deepEqual(notifyMatches({}), []);
+});
+
+test('a notification shown before the listener attaches is held, then sent once it listens', async () => {
+  const p = fakePage();
+  const handlers = {};
+  Object.assign(globalThis.document, {
+    addEventListener: (t, f) => { (handlers[t] ||= []).push(f); },
+    dispatchEvent: (e) => { if (e.type === 'fastlink-notify') p.heard.push(JSON.parse(e.detail)); for (const f of handlers[e.type] || []) f(e); return true; },
+  });
+  try {
+    installNotifyHook();                                   // document_start, back on the site
+    await new p.SWR().showNotification('Tack', { body: 'early' });
+    assert.equal(p.heard.length, 0, 'held: nobody listens yet');
+    globalThis.document.dispatchEvent(new CustomEvent('fastlink-notify-listen'));
+    assert.deepEqual(p.heard.map((e) => e.body), ['early']);
+    await new p.SWR().showNotification('Tack', { body: 'later' });
+    assert.deepEqual(p.heard.map((e) => e.body), ['early', 'later']);
+    assert.equal(p.shown.length, 2);
+  } finally { p.restore(); }
+});
+
+test('leaving the site ends dom/request watches; a notify watch stays for the way back', () => {
+  const o = 'https://messages.google.com';
+  assert.equal(endsOnLeave({ kind: 'notify', origin: o }, 'https://play.google.com'), false);
+  assert.equal(endsOnLeave({ kind: 'notify', origin: o }, ''), false);
+  assert.equal(endsOnLeave({ kind: 'dom', origin: o }, 'https://play.google.com'), true);
+  assert.equal(endsOnLeave({ kind: 'request', origin: o }, 'https://play.google.com'), true);
+  assert.equal(endsOnLeave({ kind: 'dom', origin: o }, o), false);
 });

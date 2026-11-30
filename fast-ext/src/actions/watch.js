@@ -12,7 +12,9 @@
 // chrome.storage.local: a service-worker restart AND a FastLink update keep them (an update
 // re-installs dom/notify watches in their tabs and diffs against the stored list, so nothing
 // that changed meanwhile is lost). A Chrome restart (new tab ids) clears them. A page load
-// re-installs that tab's watches. A closed tab ends its watches ({kind:'ended'}). The hello
+// re-installs that tab's watches. A tab that leaves the watch's origin ends a dom/request
+// watch; a notify watch stays on (nothing of it runs on the other site) and re-attaches on
+// the tab's next load of its origin. A closed tab ends its watches ({kind:'ended'}). The hello
 // names the live watch ids, so the relay ends the ones a restarted Chrome no longer runs.
 
 import { injectInTab } from '../util.js';
@@ -69,7 +71,7 @@ export function watchesOnTab(tabId, kind) {
   return Object.entries(registry || {}).filter(([, w]) => w.tabId === tabId && (!kind || w.kind === kind));
 }
 // The origin a watch was approved on (the relay's consent gate and a service token's scope
-// judged that one site): a tab that commits any other origin ends its watches.
+// judged that one site). Only that origin's pages ever feed a watch (onItems / onNotify).
 export function originOf(url) { try { const u = new URL(url); return /^https?:$/.test(u.protocol) ? u.origin : ''; } catch { return ''; } }
 
 export async function addWatch(id, w) {
@@ -288,6 +290,16 @@ async function stopDomInPage(id, w) {
   } catch { /* tab gone or navigated: nothing runs there */ }
 }
 
+// Does a tab committing a page of origin `now` end watch `w`? A dom watch's list and a
+// capture's debugger session belong to the page that left. A notify watch does not: its
+// page-start hook is registered for its own origin only, its listener lives in that
+// origin's documents only, and onNotify drops anything from elsewhere, so while the tab is
+// on another site it simply hears nothing; the next load of its origin in that tab is hooked
+// at document_start and re-attached (onCompleted → reinstall).
+export function endsOnLeave(w, now) {
+  return !!w.origin && now !== w.origin && w.kind !== 'notify';
+}
+
 // Listeners at module load (background.js imports this synchronously, so they wake the worker).
 try {
   chrome.runtime.onMessage.addListener((msg, sender) => {
@@ -331,13 +343,14 @@ try {
     await syncNotifyScript();
     resendHello();
   });
-  // The tab committed a page: watches approved for another site end before it loads anything.
+  // The tab committed a page on another site: its dom/request watches end before it loads
+  // anything; its notify watches wait for the tab to come back (see endsOnLeave).
   chrome.webNavigation.onCommitted.addListener(async (d) => {
     if (d.frameId !== 0) return;
     await ready;
     const now = originOf(d.url);
     for (const [id, w] of watchesOnTab(d.tabId)) {
-      if (w.origin && now !== w.origin) endWatch(id, `the tab left ${w.origin} (now ${now || 'a non-web page'})`).catch(() => {});
+      if (endsOnLeave(w, now)) endWatch(id, `the tab left ${w.origin} (now ${now || 'a non-web page'})`).catch(() => {});
     }
   });
   chrome.webNavigation.onCompleted.addListener(async (d) => {
@@ -428,5 +441,7 @@ export function installNotifyListener(watchId) {
   const off = () => { document.removeEventListener('fastlink-notify', on); L.delete(watchId); };
   document.addEventListener('fastlink-notify', on);
   L.set(watchId, off);
+  // The page-start hook holds what the page showed before a listener existed: ask for it.
+  document.dispatchEvent(new CustomEvent('fastlink-notify-listen'));
   return true;
 }
