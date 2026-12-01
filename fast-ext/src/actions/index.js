@@ -13,7 +13,8 @@ import '../cardMask.js';
 import { sheetAction } from './sheet.js';
 import { waitForNetworkIdle, pendingNow } from './waitIdle.js';
 import { frameRead, waitTextAnyFrame, snapshotWithFrames, actWithFrames, inNamedFrame, withFrameHitSnapshot, framesAppeared, withSelectorFrameHint, capRead, READ_MAX, READ_MAX_FULL } from './frames.js';
-import { isInjectableUrl, missingTabError, wakeTab, explainHostRefused } from '../util.js';
+import { isInjectableUrl, missingTabError, wakeTab, explainHostRefused, executeMasked } from '../util.js';
+import { gateCall } from '../paymentGate.js';
 import { checkExpectedSite } from '../siteGuard.js';
 const CM = globalThis.__fastlinkCardMask;   // the one card-masking rule (src/cardMask.js)
 
@@ -146,6 +147,11 @@ export async function dispatchAction(action, rawArgs) {
   // number (e.g. "1220610012") is refused, never read as "no tab" (which meant the target tab).
   // A page target that is not a tab (the Google Pay sheet): read / click it over the debugger.
   if (args.targetId != null) {
+    // the Google Pay sheet pays: with the payment gate on, its clicks need an approval for the driven tab's site
+    if (action !== 'fast_snapshot' && action !== 'fast_list') {
+      const g = await gateCall('fast_click_xy', { tabId: typeof args.tabId === 'number' ? args.tabId : undefined }, { getTab: (id) => getTargetTab(id), executeMasked, forceCheckout: true });
+      if (g.error) return g;
+    }
     const r = CM.redactDeep(await sheetAction(action, args));
     return r && typeof r === 'object' && 'error' in r ? r : { result: r };
   }
@@ -170,6 +176,15 @@ export async function dispatchAction(action, rawArgs) {
     args = guard.args;
     if (guard.error) return await stampTab(guard.error, args.tabId);
   }
+  // The payment gate (paymentGate.js): refuses card / pay actions on an unapproved checkout tab, or hands page.js
+  // and fast_type the verdict (__gate) for target-level checks. Any __gate the caller sent is dropped.
+  let gateNote = null;
+  {
+    const g = await gateCall(action, args, { getTab: (id) => getTargetTab(id), executeMasked });
+    if (g.error) return await stampTab(g, args.tabId);
+    args = g.args;
+    if (args.__gateNote) { gateNote = args.__gateNote; delete args.__gateNote; }
+  }
   const evtId = ++__evtSeq;
   const overlayTab = typeof args.tabId === 'number' ? args.tabId : await getTargetTabId();
   // fast_upload's file contents (up to 10 MB) never go to the overlay: names and sizes only
@@ -192,6 +207,7 @@ export async function dispatchAction(action, rawArgs) {
       return await stampTab(r, actedTabId(r, args));
     }
     let result = r;
+    if (gateNote && typeof result === 'object' && result !== null) result.paymentGate = gateNote;
     if (args?.screenshot && typeof result === 'object' && result !== null) {
       try {
         // Companion screenshot rides the action's result, so it must show the tab

@@ -36,6 +36,7 @@ import { defaultBaseName } from './browserName.js';
 import { initCallHooks, whenReady, helloFields, runCall } from './callHooks.js';
 import { createCallWatch } from './callWatchdog.js';
 import { connLog } from './connLog.js';
+import { setPolicyFromRelay } from './paymentGate.js';
 
 // The target-tab resolver background.js passes in (the same one every call uses).
 let resolveTarget = async () => null;
@@ -232,6 +233,8 @@ async function onMessage(ws, e) {
     return;
   }
   if (msg.type === 'watch_ack' || msg.type === 'watch_gone') { relayHooks.onFrame(msg); return; }
+  // the payment gate's setting, set by the kit for this desk (docs/PAYMENT-GATE.md §5)
+  if (msg.type === 'policy') { setPolicyFromRelay(msg).then((ok) => connLog('policy', { ok, gate: msg.paymentGate === true })); return; }
   if (msg.type !== 'call' || msg.id == null || !msg.action) return;   // events/hello/etc. — ignore inbound
   // The relay resends a call it got no ack for when this browser redials (the first copy
   // may have gone to a socket that was already gone). A call id runs at most once per

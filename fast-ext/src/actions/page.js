@@ -22,6 +22,27 @@
 // through it: CM.maskValue(el, v) for a field's value, never the raw text.
 const CM = globalThis.__fastlinkCardMask;
 
+// The payment gate's verdict for this call (paymentGate.js, set by the service worker only: a caller's __gate is
+// dropped there). Set: this tab is an unapproved checkout, so a card field, a payment frame's field or a pay
+// control is refused before anything touches it. Null: no gate.
+let GATE = null;
+const gateRefusal = (el, what) => {
+  if (!GATE || !el || el.nodeType !== 1) return null;
+  let hit = CM.fieldKind(el) === 'card' || CM.inPaymentFrame(el);
+  if (!hit && what === 'click') {
+    const ctl = el.tagName === 'LABEL' ? el.control : null;
+    hit = CM.isPayControl(el) || (!!ctl && CM.fieldKind(ctl) === 'card')
+      || (!!el.closest && !!el.closest('button,a,[role=button],input[type=submit]') && CM.isPayControl(el.closest('button,a,[role=button],input[type=submit]')));
+  }
+  if (!hit) return null;
+  const which = CM.fieldKind(el) === 'card' || CM.inPaymentFrame(el) ? 'a card field (autofill or a card value)' : 'the pay / place-order control';
+  return {
+    error: `${what} refused by the payment gate: ${which} on ${GATE.domain || 'this checkout'} — ${GATE.why || 'no consumed payment approval'}. Nothing was done on the page.`,
+    code: GATE.code || 'payment_gate', domain: GATE.domain || null,
+    hint: `a card payment needs the owner's approval first (the payment tool's YES flow); once the kit has a consumed approval for ${GATE.domain || 'this site'}, card autofill and the pay button are allowed for 10 minutes. Shipping and contact fields work without it.`,
+  };
+};
+
 // `a:not([href])` = a script-driven click target (jQuery UI's datepicker Prev/Next,
 // old paginators): indexed as a WEAK entry — ranked below every real control.
 const SELECTOR = 'a[href],a:not([href]),button,input:not([type="hidden"]),select,textarea,[contenteditable="true"],[contenteditable=""],[role="button"],[role="link"],[role="checkbox"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="tab"],[role="textbox"],[role="searchbox"],[role="combobox"],[role="switch"],[role="option"],[role="radio"],[onclick],[tabindex]:not([tabindex="-1"])';
@@ -1806,6 +1827,7 @@ const elById = (id) => INDEX.byId.get(id);
 // ──────────────────────────── action dispatch ────────────────────────────
 
 async function runPageAction(action, args) {
+ GATE = args && args.__gate && args.__gate.block === true ? args.__gate : null;
  try {
   initIndex();
   // Re-arm the observer (after idle-suspend / build it lazily on first call)
@@ -2743,6 +2765,7 @@ async function runPageAction(action, args) {
   const fillItem = (found, value, append) => {
     const el = elAt(found);
     if (!el) return { error: 'no element' };
+    { const g = gateRefusal(el, 'fast_fill'); if (g) return g; }
     // NEVER write the literal "undefined"/"null". A missing value must be caught
     // before we stringify, or String(undefined) -> "undefined" lands in the field
     // (confirmed bug: a "Customer name" field read `undefined`). An explicit ""
@@ -3564,6 +3587,7 @@ async function runPageAction(action, args) {
         return { error: `${vis.length} visible dropdown(s) match ${JSON.stringify(fieldRaw)}${where}${hidden.length ? ` and it also exists (hidden) in row(s) ${hidden.join(', ')}` : ''} — nothing was selected`, candidates: list, hint: `pass index:N (0..${vis.length - 1}, the VISIBLE candidates in document order — each candidate names its row/section) or section:"<heading>" to pick one${hidden.length ? '; a hidden row\'s dropdown appears only after another step in that row' : ''}` };
       } else chosen = vis[0];
       let field = chosen.el;
+      { const g = gateRefusal(field, 'fast_select_option') || (chosen.backing && gateRefusal(chosen.backing, 'fast_select_option')); if (g) return g; }
       const backing = chosen.backing || null;
       const pre = { backing, row: rowInfoOf(field) };   // before the pick: a re-render can detach the field
       rowsDone();
@@ -4288,6 +4312,7 @@ async function runPageAction(action, args) {
     // missed: the settle sees a quiet page and returns at once (live Oracle caff4e8f: the first
     // "Change image" click came back changed "none" in 18ms, the picker opened, the model clicked
     // again and closed it).
+    { const g = gateRefusal(el, 'click'); if (g) return g; }
     let reactCap = 0, layersBefore = null;
     try {
       if (el.closest('[aria-haspopup]:not([aria-haspopup="false"]),[aria-expanded],[aria-controls],[aria-owns]')) reactCap = REACT_OPENER_MS;

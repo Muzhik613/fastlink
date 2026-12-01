@@ -102,6 +102,32 @@
     if (LABEL_RE.test(String(attr(el, 'aria-label') || '')) || LABEL_RE.test(String(attr(el, 'placeholder') || ''))) return 'card';
     return null;
   }
+  // A control that pays or submits a card: its text / label / value says so, or it submits a form holding a card
+  // field. Used by the payment gate (paymentGate.js / page.js), never by masking.
+  const PAY_RE = /\b(pay(\s+now)?|place\s+(your\s+)?order|complete\s+(your\s+)?(order|purchase|payment)|purchase|buy\s+now|submit\s+(order|payment)|confirm\s+(and\s+pay|payment|purchase|order)|donate|checkout\s+now)\b/i;
+  function isPayControl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const t = tagOf(el), type = String(el.type || attr(el, 'type') || '').toLowerCase();
+    const role = String(attr(el, 'role') || '').toLowerCase();
+    const control = t === 'BUTTON' || t === 'A' || role === 'button' || role === 'link' || (t === 'INPUT' && /^(submit|button|image)$/.test(type));
+    if (!control) return false;
+    const words = [attr(el, 'aria-label'), t === 'INPUT' ? el.value : (el.innerText || el.textContent), attr(el, 'title')].map((x) => String(x || '').trim()).join(' ');
+    if (PAY_RE.test(words)) return true;
+    const submits = (t === 'BUTTON' && (type === '' || type === 'submit')) || (t === 'INPUT' && /^(submit|image)$/.test(type));
+    const form = submits && el.form;
+    if (form) { try { for (const f of form.querySelectorAll('input,select,textarea')) if (fieldKind(f) === 'card') return true; } catch {} }
+    return false;
+  }
+  // Does this document hold a card field, or is it a payment provider's frame?
+  function docIsCheckout(doc) {
+    try {
+      const w = doc.defaultView;
+      if (w && w !== w.top && isPaymentUrl(doc.location.href)) return true;
+      for (const f of doc.querySelectorAll('input,select,textarea')) if (fieldKind(f) === 'card') return true;
+    } catch {}
+    return false;
+  }
+
   const maskFor = (kind) => (kind === 'password' ? PASSWORD_MASK : CARD_MASK);
   // `value` as it may leave FastLink: the mask (or '' when empty) for a card/password field.
   function maskValue(el, value) {
@@ -171,7 +197,8 @@
 
   const api = Object.freeze({
     CARD_MASK, PASSWORD_MASK, NUMBER_MASK, REQUEST_MASK, PAYMENT_HOSTS: Object.freeze(PAYMENT_HOSTS.slice()),
-    isPaymentUrl, fieldKind, maskValue, holdsCardField, redactText, redactDeep, redactBody, luhn,
+    isPaymentUrl, inPaymentFrame, fieldKind, maskValue, holdsCardField, redactText, redactDeep, redactBody, luhn,
+    isPayControl, docIsCheckout,
     source: `(${installCardMask.toString()})();`,
   });
   try {

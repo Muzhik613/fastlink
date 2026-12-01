@@ -1,5 +1,6 @@
 import { getInjectableTab, executeMasked } from '../util.js';
 import { frameTree } from './frames.js';
+import '../cardMask.js';
 
 const CDP_VERSION = '1.3';
 
@@ -244,6 +245,7 @@ function inspectFocusInFrame() {
     const CM = globalThis.__fastlinkCardMask;
     const kind = CM ? CM.fieldKind(el) : 'unknown';
     if (kind) {
+      out.kind = kind;   // the payment gate reads it (typeText)
       out.value = CM ? CM.maskValue(el, value) : '';
       out.readable = false;
       out.reason = kind === 'password' ? 'password field: value not readable' : kind === 'card' ? 'card field: value masked, not readable' : 'unreadable: the card mask did not load in this frame';
@@ -535,7 +537,7 @@ async function keyPress(tabId, ch) {
 // live value, or `verified:false` with a machine-readable `reason` plus
 // `typedInto`. A forced write into an uninspectable frame is exactly the case
 // nothing can confirm, so it must never come back looking like a success.
-export async function typeText({ text, clear, force, allowIframe, tabId: callTabId } = {}) {
+export async function typeText({ text, clear, force, allowIframe, tabId: callTabId, __gate } = {}) {
   if (typeof text !== 'string') return { error: 'fast_type: text is required (string)' };
   const got = await getInjectableTab(callTabId);
   if (got.error) return got;
@@ -551,6 +553,18 @@ export async function typeText({ text, clear, force, allowIframe, tabId: callTab
     ...(d.frames.length ? { frames: d.frames } : {}),
   });
   const uninspectable = el.reachable === false;
+  // The payment gate (paymentGate.js): on an unapproved checkout, never type into a card field, a payment frame, or
+  // a field FastLink cannot inspect.
+  if (__gate && __gate.block === true) {
+    const payFrame = (el.frames || []).some((h) => globalThis.__fastlinkCardMask.isPaymentUrl('https://' + h));
+    if (el.kind === 'card' || el.kind === 'unknown' || payFrame || uninspectable) {
+      return {
+        error: `fast_type refused by the payment gate: the focused field is ${uninspectable ? 'in a frame FastLink cannot inspect' : 'a card field'} on ${__gate.domain || 'this checkout'} — ${__gate.why || 'no consumed payment approval'}. Nothing was typed.`,
+        code: __gate.code || 'payment_gate', domain: __gate.domain || null, focused: where(el),
+        hint: `a card payment needs the owner's approval first; once the kit has a consumed approval for ${__gate.domain || 'this site'}, card fields are allowed for 10 minutes.`,
+      };
+    }
+  }
 
   // Refuse when nothing editable is focused (catches the "typed into the wrong
   // field" class of bug). force only lifts this where the probe could not look.
