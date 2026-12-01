@@ -183,3 +183,11 @@ test('page: does not consume; token embedded safely; used/expired/bad links say 
   assert.equal(bad.status, 400);
   assert.ok(!(await bad.text()).includes('</script>'));
 });
+
+test('a desk account passes the /mcp identity-mode guard in every mode', async () => {
+  const { identityTokenCurrent } = await import('../src/index.js');
+  for (const IDENTITY_MODE of ['google', 'magic', 'shared']) {
+    assert.equal(identityTokenCurrent({ IDENTITY_MODE }, 'desk:7027542d', undefined), true, IDENTITY_MODE);
+  }
+  assert.equal(identityTokenCurrent({ IDENTITY_MODE: 'google' }, 'desk:bad id!', undefined), false);
+});

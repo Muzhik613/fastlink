@@ -173,9 +173,11 @@ function identityMode(env) {
 //     catch a cross-mode orphan like a shared-mode "owner" token under google mode.
 // Conservative by design: an UNKNOWN/custom mode is never second-guessed (returns
 // true), so this can only reject a token that is provably from a different mode.
-function identityTokenCurrent(env, userId, stampedMode) {
+export function identityTokenCurrent(env, userId, stampedMode) {
   const mode = identityMode(env);
   if (stampedMode) return stampedMode === mode;
+  // A desk account (src/desk.js) comes from a kit-signed token, not a sign-in mode: valid in every mode.
+  if (/^desk:[A-Za-z0-9_-]{1,64}$/.test(userId)) return true;
   switch (mode) {
     case 'google': return /^\d{1,32}$/.test(userId);     // Google `sub` is a numeric string
     case 'magic':  return /^[0-9a-f]{64}$/.test(userId); // sha256(email) hex
