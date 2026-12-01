@@ -5,6 +5,9 @@
 // or x/y). No typing, no navigation. `hosts` (from the relay, for service tokens) limits which
 // sheets are listed or touched.
 
+import '../cardMask.js';
+const CM = globalThis.__fastlinkCardMask;   // the one card-masking rule (src/cardMask.js)
+
 const VERSION = '1.3';
 const attached = new Set();   // targetIds we hold a session on
 
@@ -71,11 +74,14 @@ export function sheetSnapshot() {
       if (r.width < 1 || r.height < 1) continue;
       const cs = win.getComputedStyle(el);
       if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0) continue;
-      const label = clean(el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('title') || el.getAttribute('placeholder'));
+      // every field of the payment sheet is a card field: its value is never read as a label
+      const field = el.matches('input:not([type=button]):not([type=submit]):not([type=reset]),textarea,select');
+      const label = clean(el.getAttribute('aria-label') || el.innerText || (field ? '' : el.value) || el.getAttribute('title') || el.getAttribute('placeholder'));
       const it = { i: items.length, tag: el.tagName.toLowerCase(), label, x: Math.round(ox + r.left + r.width / 2), y: Math.round(oy + r.top + r.height / 2) };
       const role = el.getAttribute('role'); if (role) it.role = role;
       if (el.disabled || el.getAttribute('aria-disabled') === 'true') it.disabled = true;
       if (el.getAttribute('aria-checked') === 'true' || el.checked) it.checked = true;
+      if (field && el.value) it.value = globalThis.__fastlinkCardMask ? globalThis.__fastlinkCardMask.CARD_MASK : '[masked card field]';
       items.push(it);
     }
     const t = clean(doc.body ? doc.body.innerText : '');
@@ -94,7 +100,8 @@ export function sheetSnapshot() {
 }
 
 async function evalSnap(targetId, contextId = null) {
-  const r = await tcdp(targetId, 'Runtime.evaluate', { expression: `(${sheetSnapshot.toString()})()`, returnByValue: true, ...(contextId ? { contextId } : {}) });
+  // the card mask is installed in the sheet first (its fields' values are never read out)
+  const r = await tcdp(targetId, 'Runtime.evaluate', { expression: `${CM.source}\n(${sheetSnapshot.toString()})()`, returnByValue: true, ...(contextId ? { contextId } : {}) });
   if (r?.exceptionDetails) throw new Error(r.exceptionDetails.text || 'exception');
   return JSON.parse(r.result.value);
 }

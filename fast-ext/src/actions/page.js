@@ -17,6 +17,11 @@
 
 // ───────────────────────────── module helpers ─────────────────────────────
 
+// The ONE masking rule for card / password fields and card numbers (src/cardMask.js,
+// loaded into this world just before this file). Every value this file reports goes
+// through it: CM.maskValue(el, v) for a field's value, never the raw text.
+const CM = globalThis.__fastlinkCardMask;
+
 // `a:not([href])` = a script-driven click target (jQuery UI's datepicker Prev/Next,
 // old paginators): indexed as a WEAK entry — ranked below every real control.
 const SELECTOR = 'a[href],a:not([href]),button,input:not([type="hidden"]),select,textarea,[contenteditable="true"],[contenteditable=""],[role="button"],[role="link"],[role="checkbox"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="tab"],[role="textbox"],[role="searchbox"],[role="combobox"],[role="switch"],[role="option"],[role="radio"],[onclick],[tabindex]:not([tabindex="-1"])';
@@ -155,14 +160,14 @@ const hiddenInputBox = (el) => {
 const shownValueOf = (el) => {
   try {
     if (!el || el.nodeType !== 1) return '';
-    if (el.tagName === 'SELECT') { const o = el.selectedOptions ? el.selectedOptions[0] : el.options[el.selectedIndex]; return o ? cleanLabel(o.text || o.value || '') : ''; }
+    if (el.tagName === 'SELECT') { const o = el.selectedOptions ? el.selectedOptions[0] : el.options[el.selectedIndex]; return CM.maskValue(el, o ? cleanLabel(o.text || o.value || '') : ''); }
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       // A widget's typing input (invisible, or visible but empty after a pick —
       // Tom Select draws the chosen item BESIDE its search input) shows nothing
       // itself: its widget box does.
       let r; try { r = el.getBoundingClientRect(); } catch {}
       const box = r && (!visible(el, r) || !el.value) ? hiddenInputBox(el) : null;
-      if (!box) return String(el.value || '');
+      if (!box) return CM.maskValue(el, String(el.value || ''));
       el = box;
     }
     const parts = []; let n = 0;
@@ -184,7 +189,7 @@ const shownValueOf = (el) => {
         // the false verified:false on four custom dropdowns.
         if (c.getAttribute('aria-hidden') === 'true' || c.getAttribute('aria-expanded') === 'true') continue;
         if (typeof c.checkVisibility === 'function' && !c.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
-        if (tag === 'INPUT') { if (c.value && !/^(hidden|checkbox|radio)$/i.test(c.type || '')) parts.push(c.value); continue; }
+        if (tag === 'INPUT') { if (c.value && !/^(hidden|checkbox|radio)$/i.test(c.type || '')) parts.push(CM.maskValue(c, c.value)); continue; }
         walk(c);
       }
     };
@@ -545,7 +550,7 @@ const refreshLiveEntry = (el, entry) => {
       // A <select>'s `text` stays the option list (matching depends on it); only
       // the selected option is live.
       const o = el.selectedOptions ? el.selectedOptions[0] : (el.options && el.options[el.selectedIndex]);
-      entry.value = o ? cleanLabel(o.text || o.value || '') : '';
+      entry.value = CM.maskValue(el, o ? cleanLabel(o.text || o.value || '') : '');
       return entry;
     }
     let v;
@@ -564,10 +569,10 @@ const refreshLiveEntry = (el, entry) => {
       // textContent is only its DEFAULT value, which goes stale the moment it is
       // typed into. Its content IS its value, carried by value/text below.
       entry.innerText = null;
-      // A password's live value must never reach the model. Report only that it
-      // is filled, and how long — enough to confirm a fill landed, nothing more.
-      if (el.type === 'password') {
-        entry.value = v ? '•'.repeat(Math.min(v.length, 32)) : '';
+      // A card or password field's value never reaches the model: only that it is
+      // filled ("[masked card field]" / "[masked password]"), its name as its text.
+      if (CM.fieldKind(el)) {
+        entry.value = CM.maskValue(el, v);
         entry.text = (entry.ariaLabel || entry.label || entry.placeholder || entry.title || '').trim().slice(0, 120);
         return entry;
       }
@@ -2074,14 +2079,15 @@ async function runPageAction(action, args) {
     } catch {}
     return o;
   };
-  // Live value of a filled control, as the page holds it now (password masked).
+  // Live value of a filled control, as the page holds it now: RAW, for comparing
+  // against what was written. Anything reported goes through outValue.
   const liveValueOf = (el) => {
     if (!el) return null;
     if (el.tagName === 'SELECT') { const o = el.selectedOptions ? el.selectedOptions[0] : el.options[el.selectedIndex]; return o ? cleanLabel(o.text || o.value || '') : ''; }
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return el.value == null ? '' : String(el.value);
     return (el.innerText || el.textContent || '');
   };
-  const maskIfPassword = (el, v) => (el && el.type === 'password') ? '•'.repeat(Math.min(String(v).length, 32)) : v;
+  const outValue = (el, v) => CM.maskValue(el, v);
 
   const flashEl = (el, label) => {
     try {
@@ -2353,7 +2359,7 @@ async function runPageAction(action, args) {
         if (f.tagName === 'INPUT' && /^(checkbox|radio|button|submit|hidden)$/i.test(f.type || '')) continue;
         if (typeof f.checkVisibility === 'function' && !f.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
         const v = cleanLabel(String(liveValueOf(f) || ''));
-        if (v) return v.slice(0, 40);
+        if (v) return outValue(f, v.slice(0, 40));
       }
       return shownValueOf(row).slice(0, 40) || '(empty row)';
     } catch { return ''; }
@@ -3471,8 +3477,15 @@ async function runPageAction(action, args) {
       const t0 = nowMs();
       const open = () => { try { return el.getAttribute('aria-expanded') === 'true'; } catch { return false; } };
       let value = '';
+      // a card <select> (expiry month/year) is compared on its raw pick; only the mask is reported
+      const cardSelect = !!el && el.tagName === 'SELECT' && !!CM.fieldKind(el);
+      const shownNow = () => {
+        if (!cardSelect) return readShown(el, res.kind, ctrl);
+        const o = el.selectedOptions ? el.selectedOptions[0] : null;
+        return o ? cleanLabel(o.text || o.value || '') : '';
+      };
       for (;;) {
-        value = readShown(el, res.kind, ctrl);
+        value = shownNow();
         if (showsValue(value, res.picked) && !open()) break;
         if (nowMs() - t0 >= SETTLE_MAX_MS) break;
         await wait(30);
@@ -3482,6 +3495,7 @@ async function runPageAction(action, args) {
       // report that, not a value comparison against an empty read.
       const gone = !el || el.isConnected === false;
       const verified = !gone && showsValue(value, res.picked);
+      value = outValue(el, value);
       const head = { verified, picked: res.picked, value, field: describeField(el) };
       if (pre.row) head.row = pre.row;
       if (pre.backing) head.backingValue = shownValueOf(pre.backing);
@@ -4036,7 +4050,7 @@ async function runPageAction(action, args) {
           return { error: `suggestion "${clicked.text}" is on screen but the control did not accept a DOM pick (still open, value unchanged). Nothing changed.`, suggestion: clicked, hint: `fast_click_xy at x:${clicked.x}, y:${clicked.y} (debugger input) commits it; or press the control's own search/go button` };
         }
         const out0 = await withSnap({ clicked, fromSuggestions: true }, snap);
-        const head0 = { clicked, fromSuggestions: true, via: how.via, url: location.href, urlChanged: location.href !== urlBefore0, value: maskIfPassword(sOpt.input, String(liveValueOf(sOpt.input) || '').slice(0, 200)) };
+        const head0 = { clicked, fromSuggestions: true, via: how.via, url: location.href, urlChanged: location.href !== urlBefore0, value: outValue(sOpt.input, String(liveValueOf(sOpt.input) || '').slice(0, 200)) };
         const still = openSuggestions(document.activeElement); if (still) Object.assign(head0, still);
         return frontload(out0, head0);
       }
@@ -4552,14 +4566,14 @@ async function runPageAction(action, args) {
           const secs = distinguishingSections(paths);
           const candidates = ordered.map((it, i) => {
             const el = elById(it.i); const v = el ? liveValueOf(el) : it.value;
-            const c = { label: it.label || it.ariaLabel || it.placeholder || it.name || it.text || null, section: secs[i], value: v == null ? '' : String(v).slice(0, 120), empty: !String(v ?? '').trim(), index: i, visible: true };
+            const c = { label: it.label || it.ariaLabel || it.placeholder || it.name || it.text || null, section: secs[i], value: v == null ? '' : (el ? outValue(el, String(v).slice(0, 120)) : String(v).slice(0, 120)), empty: !String(v ?? '').trim(), index: i, visible: true };
             if (it.name && it.name !== c.label) c.name = it.name;
             if (it.offscreen) c.offscreen = true;
             const ri = rowInfoOf(el); if (ri) Object.assign(c, ri);
             return c;
           });
           for (const h of (ordered.length > 1 ? hidden : hiddenInRows).slice(0, 8)) {
-            const c = { label: labelFor(h) || h.getAttribute('aria-label') || h.getAttribute('placeholder') || h.getAttribute('name') || null, section: headingAbove(h), value: String(liveValueOf(h) ?? '').slice(0, 120), visible: false };
+            const c = { label: labelFor(h) || h.getAttribute('aria-label') || h.getAttribute('placeholder') || h.getAttribute('name') || null, section: headingAbove(h), value: outValue(h, String(liveValueOf(h) ?? '').slice(0, 120)), visible: false };
             const ri = rowInfoOf(h); if (ri) Object.assign(c, ri);
             candidates.push(c);
           }
@@ -4652,7 +4666,7 @@ async function runPageAction(action, args) {
             const seen = new Set();
             const btns = resolveSection(title.toLowerCase(), 'button,[role="button"],input[type="button"],input[type="submit"]').items.map((it) => {
               const el = elById(it.i);
-              const text = el ? cleanLabel(el.innerText || el.value || '') : '';
+              const text = el ? cleanLabel(el.innerText || outValue(el, el.value || '') || '') : '';
               let tooltip = false;
               try { tooltip = !!el && (el.hasAttribute('aria-describedby') || Array.from(el.attributes).some(a => /tooltip/i.test(a.name) || /^tooltip$/i.test(a.value))); } catch {}
               return { name: cleanLabel(it.text || it.ariaLabel || text), text, iconOnly: !text || /^[a-z]+(?:_[a-z]+)+$/.test(text), tooltip };
@@ -4707,7 +4721,7 @@ async function runPageAction(action, args) {
       const expected = r.kind === 'native-select' ? String(r.valueSet) : String(sp.value);
       const holds = r.kind === 'native-select' ? live.toLowerCase() === expected.toLowerCase()
         : sp.append ? live.endsWith(expected) : live === expected;
-      const head = { verified: holds, value: maskIfPassword(el, String(live).slice(0, 300)) };
+      const head = { verified: holds, value: outValue(el, String(live).slice(0, 300)) };
       if (!holds) head.reason = `the field now reads ${JSON.stringify(head.value)} instead of the value written — the page reformatted, rejected or reverted it; do not report the written value as set`;
       return head;
     };
@@ -4893,7 +4907,6 @@ const formState = () => {
     let value;
     if (chk !== null) value = chk ? 'checked' : 'unchecked';
     else { const c = { live: e.live }; try { refreshLiveEntry(el, c); } catch {} value = c.value == null ? '' : String(c.value); }
-    if (el.type === 'password') value = value ? '•••' : '';
     fields.set(el, { label, value: cleanLabel(value).slice(0, 80) });
   }
   // dialogs by ELEMENT, not name: a same-named panel opening inside another (Oracle's image
@@ -5038,5 +5051,6 @@ if (typeof window !== 'undefined') {
       return { error: `${action}: the page threw — ${message}`, threw: true };
     } finally { PHASES = null; }
   };
+  window.__fastlink.masksCards = true;   // this copy masks card fields (cardMask.js); the bridge refuses one that does not
   window.__fastlink.cancelWaits = () => { const n = ACTIVE_WAITS.size; for (const c of [...ACTIVE_WAITS]) c(); return n; };
 }

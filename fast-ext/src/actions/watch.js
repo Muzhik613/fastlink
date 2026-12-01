@@ -18,7 +18,8 @@
 // names the live watch ids, so the relay ends the ones a restarted Chrome no longer runs.
 
 import { injectInTab } from '../util.js';
-import { maskCardNumbers } from './frames.js';
+import '../cardMask.js';
+const CM = globalThis.__fastlinkCardMask;   // the one card-masking rule (src/cardMask.js)
 import { createWatchOutbox } from '../watchOutbox.js';
 import { setRelayHooks, sendRelayFrame, resendHello } from '../relayClient.js';
 
@@ -79,9 +80,10 @@ export async function addWatch(id, w) {
   registry[id] = { ...w, createdAt: Date.now() };
   await saveRegistry();
 }
+// Every watch event leaves through here: card numbers in it are masked (cardMask.js).
 export function pushEvents(id, events) {
   const at = Date.now();
-  return outbox.push(id, events.map((e) => ({ at, ...e })));
+  return outbox.push(id, events.map((e) => CM.redactDeep({ at, ...e })));
 }
 
 // Remove a watch here (its kind's teardown runs). `reason` set → an `ended` event tells the relay.
@@ -157,7 +159,7 @@ export function diffItems(prev, next) {
 }
 
 async function installIn(tabId, id, spec) {
-  const r = await injectInTab({ world: 'ISOLATED', tabId, func: installWatch, args: [id, spec] });
+  const r = await injectInTab({ world: 'ISOLATED', tabId, func: installWatch, args: [id, spec], masked: true });
   if (r.error) return r;
   const out = JSON.parse(r.result);
   return out.error ? out : { ...out, tabId: r.tab.id, origin: originOf(r.tab.url) };
@@ -175,7 +177,7 @@ export async function watchStart(args = {}) {
   return serial(id, async () => {
     const r = await installIn(args.tabId, id, chk.spec);
     if (r.error) return r;
-    const items = maskCardNumbers(r.items);
+    const items = CM.redactDeep(r.items);   // the state kept in storage holds no card number either
     if (!r.origin) return { error: 'fast_watch works only on an http(s) page' };
     await addWatch(id, { kind: 'dom', tabId: r.tabId, origin: r.origin, spec: chk.spec });
     await store.set(STATE_PREFIX + id, stateOf(items, chk.spec.key));
@@ -237,9 +239,8 @@ function onNotify(id, tabId, n, origin) {
     const clip = (s, max) => (s == null ? null : String(s).slice(0, max));
     let data = null;
     try { if (n.data != null) { const j = JSON.stringify(n.data); data = j.length <= 4000 ? JSON.parse(j) : null; } } catch { data = null; }
-    const [masked] = maskCardNumbers([{ title: clip(n.title, 500), body: clip(n.body, 4000) }]);
     await pushEvents(id, [{
-      kind: 'notification', title: masked.title, body: masked.body, tag: clip(n.tag, 200),
+      kind: 'notification', title: clip(n.title, 500), body: clip(n.body, 4000), tag: clip(n.tag, 200),
       ...(n.timestamp ? { timestamp: Number(n.timestamp) || null } : {}), ...(data != null ? { data } : {}),
       via: n.via === 'Notification' ? 'Notification' : 'showNotification',
     }]);
@@ -275,7 +276,7 @@ function onItems(id, tabId, items, origin) {
     if (origin !== w.origin) return false;   // a report from a page on another site is never sent
     const prev = (await store.get(STATE_PREFIX + id)) || [];
     if (!items.length && prev.length) return true;
-    const next = stateOf(maskCardNumbers(items), w.spec.key);
+    const next = stateOf(CM.redactDeep(items), w.spec.key);
     const events = diffItems(prev, next);
     if (!events.length) return true;
     await store.set(STATE_PREFIX + id, next);
@@ -380,6 +381,8 @@ export function installWatch(watchId, spec) {
   const FIELD_MAX = 2000;
   const clip = (s) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > FIELD_MAX ? t.slice(0, FIELD_MAX) : t; };
   const textOf = (el) => clip(el.innerText ?? el.textContent);
+  const CM = globalThis.__fastlinkCardMask;
+  if (!CM) return JSON.stringify({ error: 'fast_watch: card mask not loaded' });
   const pick = (el, f) => {
     const at = f.lastIndexOf('@');
     const sel = (at >= 0 ? f.slice(0, at) : f).trim();
@@ -387,7 +390,8 @@ export function installWatch(watchId, spec) {
     let n = el;
     if (sel) { try { n = el.querySelector(sel); } catch { n = null; } }
     if (!n) return null;
-    return attr ? (n.hasAttribute(attr) ? clip(n.getAttribute(attr)) : null) : textOf(n);
+    if (attr) return n.hasAttribute(attr) ? clip(attr === 'value' ? CM.maskValue(n, n.getAttribute(attr)) : n.getAttribute(attr)) : null;
+    return textOf(n);
   };
   const read = () => {
     let els;

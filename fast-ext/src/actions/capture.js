@@ -9,6 +9,8 @@
 // `origins`); a request to any other origin is never recorded.
 
 import { cdp, onDebuggerAttach } from './input.js';
+import '../cardMask.js';
+const CM = globalThis.__fastlinkCardMask;   // the one card-masking rule (src/cardMask.js)
 import { getInjectableTab } from '../util.js';
 import { registerKind, addWatch, watchesOnTab, registrySync, pushEvents, endWatch, ready, originOf } from './watch.js';
 
@@ -91,7 +93,8 @@ async function finish(tabId, requestId, failure) {
   }
   const base = {
     kind: 'request', url: rec.url, method: rec.method, resourceType: rec.type,
-    requestHeaders: rec.requestHeaders, ...(rec.postData != null ? { postData: rec.postData } : {}),
+    // card keys / numbers in the bodies are masked; a payment provider's request whole (cardMask.js)
+    requestHeaders: rec.requestHeaders, ...(rec.postData != null ? { postData: CM.redactBody(rec.postData, rec.url) } : {}),
     ...(failure ? { failed: failure } : { status: rec.status, responseHeaders: rec.responseHeaders, mimeType: rec.mimeType }),
   };
   for (const [id, w] of live) {
@@ -99,7 +102,7 @@ async function finish(tabId, requestId, failure) {
     if (body && w.spec.body && w.spec.maxBody > 0) {
       if (body.error) ev.bodyError = body.error;
       else {
-        const raw = String(body.body ?? '');
+        const raw = body.base64Encoded ? String(body.body ?? '') : CM.redactBody(String(body.body ?? ''), rec.url);
         const cap = body.base64Encoded ? Math.floor(w.spec.maxBody / 3) * 4 : w.spec.maxBody;
         ev.body = raw.length > cap ? raw.slice(0, cap) : raw;
         ev.bodyLength = raw.length;

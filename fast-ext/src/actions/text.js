@@ -6,6 +6,7 @@ export async function getText(args = {}) {
     tabId: args.tabId,
     func: extractText,
     args: [args.selector || null, args.offset ?? 0, args.maxLen ?? null, !!args.html, args.limit ?? null],
+    masked: true,
   });
   // JSON string across executeScript (Chrome sorts returned object keys) so
   // `truncated` stays the first field.
@@ -36,6 +37,9 @@ export function extractText(selector, offset, maxLen, html, first = null) {
   if (maxLen != null && !(Number.isInteger(maxLen) && maxLen > 0)) return JSON.stringify({ error: `maxLen must be a whole number > 0 (got ${JSON.stringify(maxLen)})` });
   if (maxLen > CHUNK_MAX) return JSON.stringify({ error: `maxLen ${maxLen} is over the ${CHUNK_MAX}-character limit for one call; read in pieces: offset 0, then each result's \`next\`` });
   const limit = maxLen || CHUNK_MAX;
+  // card / password fields read as "[masked card field]" / "[masked password]" (cardMask.js)
+  const CM = globalThis.__fastlinkCardMask;
+  if (!CM) return JSON.stringify({ error: 'fast_text: the card mask did not load in this page; nothing was read' });
   const cacheKey = JSON.stringify([location.href, selector, !!html]);
   const cache = globalThis.__fastlinkTextCache;
   if (start > 0 && cache && cache.key === cacheKey) return JSON.stringify(windowOf(cache.text, cache.meta));
@@ -54,10 +58,13 @@ export function extractText(selector, offset, maxLen, html, first = null) {
     const tag = el.tagName;
     if (tag === 'SELECT') {
       const opts = Array.from(el.selectedOptions || []);
-      return { value: opts.map(o => String(o.text || '').trim()).join(', '), optionValue: el.multiple ? opts.map(o => o.value) : el.value };
+      const shown = opts.map(o => String(o.text || '').trim()).join(', ');
+      if (CM.fieldKind(el)) return { value: CM.maskValue(el, shown), masked: CM.fieldKind(el) };
+      return { value: shown, optionValue: el.multiple ? opts.map(o => o.value) : el.value };
     }
     if (tag === 'INPUT' && /^(checkbox|radio)$/i.test(el.type || '')) return { value: el.value, checked: !!el.checked };
-    if (tag === 'INPUT' || tag === 'TEXTAREA') return { value: /^password$/i.test(el.type || '') ? '•'.repeat(String(el.value || '').length) : String(el.value ?? '') };
+    if (CM.fieldKind(el)) return { value: CM.maskValue(el, String(el.value ?? '')), masked: CM.fieldKind(el) };
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return { value: String(el.value ?? '') };
     // a role=combobox/textbox wrapper holds its real control inside; else its shown text
     const inner = el.querySelector && el.querySelector('input, textarea, select');
     if (inner) return readValue(inner);
@@ -81,6 +88,20 @@ export function extractText(selector, offset, maxLen, html, first = null) {
     if (lt) return lt;
     return String(el.getAttribute('placeholder') || el.getAttribute('name') || el.id || '');
   };
+  // outerHTML with a card/password field's value attribute (and a card textarea's text) masked
+  const htmlOf = (el) => {
+    if (!CM.holdsCardField(el)) return el.outerHTML || '';
+    const copy = el.cloneNode(true);
+    const SEL = 'input,select,textarea';
+    const orig = [el, ...el.querySelectorAll(SEL)], dup = [copy, ...copy.querySelectorAll(SEL)];
+    orig.forEach((o, i) => {
+      if (!o.matches(SEL) || !CM.fieldKind(o) || !dup[i]) return;
+      if (dup[i].hasAttribute('value')) dup[i].setAttribute('value', CM.maskValue(o, dup[i].getAttribute('value')));
+      if (o.tagName === 'TEXTAREA' && dup[i].textContent) dup[i].textContent = CM.maskValue(o, dup[i].textContent);
+      if (o.tagName === 'SELECT') for (const op of dup[i].querySelectorAll('option[selected]')) op.removeAttribute('selected');
+    });
+    return copy.outerHTML || '';
+  };
   const fieldOf = (el) => ({ tag: el.tagName.toLowerCase(), label: labelOf(el), ...readValue(el) });
 
   const roots = selector ? Array.from(document.querySelectorAll(selector)) : [document.body];
@@ -91,7 +112,7 @@ export function extractText(selector, offset, maxLen, html, first = null) {
     const items = [];
     let total = 0, cut = false;
     for (const el of roots.slice(0, first)) {
-      const t = String(html ? (el.outerHTML || '') : isControl(el) ? readValue(el).value : (el.innerText || el.textContent || ''));
+      const t = String(html ? htmlOf(el) : isControl(el) ? readValue(el).value : (el.innerText || el.textContent || ''));
       if (total + t.length > CHUNK_MAX) { cut = true; break; }
       total += t.length;
       items.push(t);
@@ -113,7 +134,7 @@ export function extractText(selector, offset, maxLen, html, first = null) {
     extra = one ? { field: fields[0] } : { fields, ...(roots.length > MAX_FIELDS ? { more: roots.length - MAX_FIELDS } : {}) };
   } else {
     const root = roots[0];
-    raw = html ? (root.outerHTML || '') : (root.innerText || root.textContent || '');
+    raw = html ? htmlOf(root) : (root.innerText || root.textContent || '');
     kind = html ? 'outerHTML' : 'innerText';
   }
   const text = String(raw);

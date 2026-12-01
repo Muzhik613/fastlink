@@ -1,6 +1,7 @@
 // fast_text windows: ≤2M chars per call, offset/next, the page text cached between windows.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import '../src/cardMask.js';   // the page has the card mask loaded first (getText injects it)
 import { extractText } from '../src/actions/text.js';
 
 function page(text, href = 'https://x.test/a') {

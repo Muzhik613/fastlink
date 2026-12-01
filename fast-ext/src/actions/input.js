@@ -1,4 +1,4 @@
-import { getInjectableTab } from '../util.js';
+import { getInjectableTab, executeMasked } from '../util.js';
 import { frameTree } from './frames.js';
 
 const CDP_VERSION = '1.3';
@@ -239,7 +239,16 @@ function inspectFocusInFrame() {
     } catch {}
   }
   if (!editable) out.reason = `focus is on a <${tag}>, which holds no editable value`;
-  else if (el.type === 'password') { out.value = '•'.repeat(Math.min(value.length, 32)); out.readable = false; out.reason = 'password field: value not readable'; }
+  else {
+    // a card / password field (cardMask.js): the value never leaves the page, so it cannot be read back
+    const CM = globalThis.__fastlinkCardMask;
+    const kind = CM ? CM.fieldKind(el) : 'unknown';
+    if (kind) {
+      out.value = CM ? CM.maskValue(el, value) : '';
+      out.readable = false;
+      out.reason = kind === 'password' ? 'password field: value not readable' : kind === 'card' ? 'card field: value masked, not readable' : 'unreadable: the card mask did not load in this frame';
+    }
+  }
   return out;
 }
 
@@ -302,7 +311,7 @@ async function probeFocus(tabId) {
   return followFocus(
     async (frameId) => {
       try {
-        const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, world: 'ISOLATED', func: inspectFocusInFrame });
+        const [r] = await executeMasked({ target: { tabId, frameIds: [frameId] }, world: 'ISOLATED', func: inspectFocusInFrame });
         return (r && r.result) || null;
       } catch { return null; }
     },

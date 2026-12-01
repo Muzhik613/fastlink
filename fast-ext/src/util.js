@@ -85,12 +85,24 @@ export async function getInjectableTab(tabId) {
   return { tab };
 }
 
-// `func` (+ `args`) or `files` (the result is the file's completion value).
-export async function injectInTab({ world = 'MAIN', func, args = [], files, tabId }) {
+// The card-mask file (src/cardMask.js): every reader that reports field values or page
+// text from an injected function has it loaded in the same world first (executeMasked).
+export const CARD_MASK_FILE = 'src/cardMask.js';
+
+// chrome.scripting.executeScript(spec), with cardMask.js run in the same frames and world
+// just before, so the injected reader finds globalThis.__fastlinkCardMask.
+export async function executeMasked(spec) {
+  await chrome.scripting.executeScript({ target: spec.target, world: spec.world || 'ISOLATED', files: [CARD_MASK_FILE] });
+  return chrome.scripting.executeScript(spec);
+}
+
+// `func` (+ `args`) or `files` (the result is the file's completion value). `masked`:
+// load the card mask first (a reader that reports values or text).
+export async function injectInTab({ world = 'MAIN', func, args = [], files, tabId, masked = false }) {
   const got = await getInjectableTab(tabId);
   if (got.error) return got;
   try {
-    const [{ result }] = await chrome.scripting.executeScript({
+    const [{ result }] = await (masked ? executeMasked : chrome.scripting.executeScript.bind(chrome.scripting))({
       target: { tabId: got.tab.id }, world, ...(files ? { files } : { func, args }),
     });
     return { tab: got.tab, result };

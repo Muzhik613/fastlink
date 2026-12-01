@@ -14,12 +14,12 @@
 // Frames the extension may not inject into (another extension's page, the web
 // store, possibly about:blank/srcdoc frames) simply do not answer; callers that
 // care name them from the iframes the answering frames can see.
-import { getInjectableTab } from '../util.js';
+import { getInjectableTab, executeMasked } from '../util.js';
 
-// Run `func(...args)` in every frame of the tab. Returns [{ frameId, result }]
-// for each frame that answered with a non-null result.
+// Run `func(...args)` in every frame of the tab, the card mask loaded first. Returns
+// [{ frameId, result }] for each frame that answered with a non-null result.
 export async function inAllFrames(tabId, func, args = [], world = 'ISOLATED') {
-  const injections = await chrome.scripting.executeScript({
+  const injections = await executeMasked({
     target: { tabId, allFrames: true }, world, func, args,
   });
   return (injections || []).filter((r) => r && r.result != null).map((r) => ({ frameId: r.frameId, result: r.result }));
@@ -36,10 +36,13 @@ export async function inAllFrames(tabId, func, args = [], world = 'ISOLATED') {
 //   <select>       → the selected option's text
 //   combobox/listbox/other → the text the closed control shows ("" when that
 //                    text is its placeholder)
-//   password       → null (never read out)
+//   card / password field (cardMask.js) → "[masked card field]" / "[masked password]"
+//                    ('' when empty), never the text
 function readFieldsInFrame(frameSub, labels) {
   const url = location.href;
   if (!url.includes(frameSub)) return { url, matched: false };
+  const CM = globalThis.__fastlinkCardMask;
+  if (!CM) return { url, matched: false, error: 'card mask not loaded' };
 
   const FIELD = 'input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]):not([type=image]),'
     + 'textarea,select,[role=combobox],[role=listbox],[role=textbox],[role=spinbutton],[contenteditable=""],[contenteditable=true]';
@@ -81,17 +84,19 @@ function readFieldsInFrame(frameSub, labels) {
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute('role') || '';
     const base = { tag, role };
+    const kind = CM.fieldKind(el);
+    if (kind) base.masked = kind;
     if (tag === 'input' || tag === 'textarea') {
-      if (el.type === 'password') return { ...base, value: null, reason: 'password field: value not read' };
       if (el.type === 'checkbox' || el.type === 'radio') return { ...base, value: String(!!el.checked) };
-      return { ...base, value: el.value == null ? '' : String(el.value) };
+      return { ...base, value: CM.maskValue(el, el.value == null ? '' : String(el.value)) };
     }
     if (tag === 'select') {
       const o = el.selectedOptions && el.selectedOptions[0];
-      return { ...base, value: o ? o.text : '' };
+      return { ...base, value: CM.maskValue(el, o ? o.text : '') };
     }
     const inner = el.querySelector('input:not([type=hidden]),textarea');
     if (inner && visible(inner)) return { ...readValue(inner), tag, role };
+    if (CM.holdsCardField(el)) return { ...base, masked: base.masked || 'card', value: CM.CARD_MASK };
     const shown = String(el.textContent || '').replace(/[\uE000-\uF8FF]/g, '').replace(/\s+/g, ' ').trim();
     const ph = el.getAttribute('aria-placeholder') || el.getAttribute('placeholder');
     const isPlaceholder = (ph && shown === ph.trim())
@@ -171,7 +176,7 @@ export async function frameRead({ frame, fields, tabId } = {}) {
       count: all.length,
       value: all.length === 1 ? first.value : null,
       ...(first ? { tag: first.tag, role: first.role } : {}),
-      ...(all.length === 1 && first.reason ? { reason: first.reason } : {}),
+      ...(all.length === 1 && first.masked ? { masked: first.masked } : {}),
     };
   }
   return { frames: matched.map((a) => a.url), fields: out };
@@ -688,38 +693,6 @@ export function mergeParts(action, keys, parts, refused) {
   if (snapPart) out.snapshot = snapPart.r.snapshot;
   return out;
 }
-
-// Card numbers never leave the extension whole: a 13-19 digit run (spaces or
-// dashes allowed) that passes the Luhn check is masked to its last 4 digits, in
-// every string of every result (values, read-backs, reasons). Pure.
-const CARD_RE = /(?<![\d])(?:\d[ -]?){12,18}\d(?![\d])/g;
-const luhn = (digits) => {
-  let sum = 0, dbl = false;
-  for (let i = digits.length - 1; i >= 0; i--) {
-    let d = digits.charCodeAt(i) - 48;
-    if (dbl) { d *= 2; if (d > 9) d -= 9; }
-    sum += d; dbl = !dbl;
-  }
-  return sum % 10 === 0;
-};
-export function maskCardNumbers(v, depth = 0) {
-  if (typeof v === 'string') {
-    return v.replace(CARD_RE, (m) => {
-      const digits = m.replace(/[ -]/g, '');
-      return digits.length >= 13 && digits.length <= 19 && luhn(digits) ? `•••• ${digits.slice(-4)}` : m;
-    });
-  }
-  if (!v || typeof v !== 'object' || depth > 40) return v;
-  if (Array.isArray(v)) return v.map((x) => maskCardNumbers(x, depth + 1));
-  if (typeof v.dataUrl === 'string') {   // an image payload: only its metadata is text
-    const { dataUrl, ...rest } = v;
-    return { dataUrl, ...maskCardNumbers(rest, depth + 1) };
-  }
-  const o = {};
-  for (const [k, x] of Object.entries(v)) o[k] = maskCardNumbers(x, depth + 1);
-  return o;
-}
-
 
 // A selector wait that timed out in the top document names the rendered frames
 // it could be in (a selector is matched in one document only).

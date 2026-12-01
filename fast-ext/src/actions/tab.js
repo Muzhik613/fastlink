@@ -26,7 +26,7 @@ export async function getTargetTabId(tabId) {
 // Fallback re-injection list for when the pre-injected page.js went stale or
 // missing (the extension was reloaded after the tab opened). ONLY page.js —
 // it is the one file DOM tools need (window.__fastlink).
-const MAIN_WORLD_FILES = ['src/actions/page.js'];
+const MAIN_WORLD_FILES = ['src/cardMask.js', 'src/actions/page.js'];
 
 export async function handleTabAction(action, args = {}) {
   if (action === 'fast_tab')    return openTab(args);
@@ -169,7 +169,7 @@ async function probeContentScript(tabId) {
   try {
     const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId }, world: 'MAIN',
-      func: () => !!(window.__fastlink && window.__fastlink.run),
+      func: () => !!(window.__fastlink && window.__fastlink.run && window.__fastlink.masksCards),
     });
     return result === true;
   } catch {

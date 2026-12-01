@@ -23,7 +23,8 @@ function field({ type = 'text', hidden = '', keysWork = true } = {}) {
       },
     },
     scripting: {
-      executeScript: async ({ func }) => {
+      executeScript: async ({ func, files }) => {
+        if (files) return [{ result: null }];   // cardMask.js, loaded before each reader
         if (func.name === 'inspectFocusInFrame') {
           const v = f.visible;
           const pw = f.type === 'password';

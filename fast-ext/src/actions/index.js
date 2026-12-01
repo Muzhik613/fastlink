@@ -9,11 +9,13 @@ import { fetchInPage } from './fetchInPage.js';
 import { uploadFiles } from './upload.js';
 import { watchStart, watchStop } from './watch.js';
 import { captureStart } from './capture.js';
+import '../cardMask.js';
 import { sheetAction } from './sheet.js';
 import { waitForNetworkIdle, pendingNow } from './waitIdle.js';
-import { frameRead, waitTextAnyFrame, snapshotWithFrames, actWithFrames, inNamedFrame, maskCardNumbers, withFrameHitSnapshot, framesAppeared, withSelectorFrameHint, capRead, READ_MAX, READ_MAX_FULL } from './frames.js';
+import { frameRead, waitTextAnyFrame, snapshotWithFrames, actWithFrames, inNamedFrame, withFrameHitSnapshot, framesAppeared, withSelectorFrameHint, capRead, READ_MAX, READ_MAX_FULL } from './frames.js';
 import { isInjectableUrl, missingTabError, wakeTab, explainHostRefused } from '../util.js';
 import { checkExpectedSite } from '../siteGuard.js';
+const CM = globalThis.__fastlinkCardMask;   // the one card-masking rule (src/cardMask.js)
 
 const TAB_ACTIONS  = new Set(['fast_tab', 'fast_nav', 'fast_list', 'fast_close', 'fast_switch']);
 const PAGE_ACTIONS = new Set([
@@ -144,7 +146,7 @@ export async function dispatchAction(action, rawArgs) {
   // number (e.g. "1220610012") is refused, never read as "no tab" (which meant the target tab).
   // A page target that is not a tab (the Google Pay sheet): read / click it over the debugger.
   if (args.targetId != null) {
-    const r = await sheetAction(action, args);
+    const r = CM.redactDeep(await sheetAction(action, args));
     return r && typeof r === 'object' && 'error' in r ? r : { result: r };
   }
   if (args.tabId != null && typeof args.tabId !== 'number') {
@@ -175,12 +177,12 @@ export async function dispatchAction(action, rawArgs) {
     ? { ...args, files: args.files.map((f) => ({ name: f?.name, bytes: Math.floor(String(f?.data || '').length * 3 / 4) })) } : args;
   notifyOverlay(overlayTab, { phase: 'start', id: evtId, action, args: showCallDetails ? shownArgs : undefined });
   try {
-    // card numbers are masked to their last 4 digits in every result (frames.js)
+    // card numbers are masked in every string of every result (cardMask.js redactDeep)
     const tRun = Date.now();
     // fast_fetch returns a site API's raw body to a service: masking 13-19 digit runs would corrupt it (EAN-13 product codes)
     const raw = await runOne(action, args);
     // a watch's items are the caller's own fields: never slimmed like snapshot items (which drop `name`/`text`)
-    const r = action === 'fast_fetch' ? slimResult(raw) : RAW_ITEMS.has(action) ? maskCardNumbers(raw) : slimResult(maskCardNumbers(raw));
+    const r = action === 'fast_fetch' ? slimResult(raw) : RAW_ITEMS.has(action) ? CM.redactDeep(raw) : slimResult(CM.redactDeep(raw));
     // debug-only phase timings (page.js `_debug`): add the service worker's whole time — frame
     // routing, dry runs, bridge round trips — so page time and extension time can be told apart
     if (r && typeof r === 'object' && r._debug && typeof r._debug === 'object') r._debug = { ...r._debug, swTotalMs: Date.now() - tRun };
@@ -346,7 +348,9 @@ async function cancelPageWaits(tabId) {
 // Args cross as a JSON string for the same reason: `fields:{…}` must be filled
 // (and reported) in the caller's order, not alphabetically.
 function pageBridge(action, argsJson) {
-  if (!window.__fastlink || !window.__fastlink.run) {
+  // `masksCards`: page.js from before card masking (a tab opened before the update) counts
+  // as missing, so it is re-injected or refused, never run.
+  if (!window.__fastlink || !window.__fastlink.run || !window.__fastlink.masksCards) {
     return { __fastlinkMissing: true };
   }
   let args = {}; try { args = JSON.parse(argsJson) || {}; } catch {}
@@ -356,7 +360,7 @@ function pageBridge(action, argsJson) {
 // Fallback re-injection list for when the pre-injected page.js went stale or
 // missing (the extension was reloaded after the tab opened). ONLY page.js —
 // it is the one file DOM tools need (window.__fastlink).
-const MAIN_WORLD_FILES = ['src/actions/page.js'];
+const MAIN_WORLD_FILES = ['src/cardMask.js', 'src/actions/page.js'];
 
 // Run the page bridge in the target tab's MAIN world. Returns the bridge's
 // value, OR a {__injectError} sentinel when executeScript itself throws (tab
