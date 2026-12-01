@@ -130,6 +130,19 @@ EXTENSION_ID = "ockcjadbkdfgfllidpcoamcepahfmlpf"
 #                       MAIL_API_KEY || RESEND_API_KEY; standardize on MAIL_API_KEY).
 #   --- optional ---
 #   RELAY_ADMIN_TOKEN - operator bearer for /admin/* (feedback read); unset → 404.
+#   --- desk pairing (src/desk.js, docs/DESK-PAIRING.md) ---
+#   RELAY_PAIR_SECRET - HMAC key the kit signs desk pairing tokens with (shared with
+#                       the kit); unset → /pair/desk* answer 503.
+#   RELAY_KIT_SECRET  - bearer the kit sends to /svc/desk/<deskId>/browsers; unset → 404.
+
+# ---------------------------------------------------------------------------
+# Static assets: the extension update feed (public/feed/updates.xml + .crx,
+# docs/DESK-PAIRING.md §5). A request matching a file is served from here; every
+# other path runs the Worker. public/ must hold nothing at a Worker route (/mcp,
+# /pair/*, /ext, …). public/_headers sets the feed's content types.
+# ---------------------------------------------------------------------------
+[assets]
+directory = "./public"
 
 # ---------------------------------------------------------------------------
 # Observability: tail/live logs back the audit/debug story (SAFETY.md §5).

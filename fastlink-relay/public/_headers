@@ -1,0 +1,6 @@
+# Workers static assets headers (docs/DESK-PAIRING.md §5). Not uploaded as an asset itself.
+/feed/*.crx
+  Content-Type: application/x-chrome-extension
+
+/feed/updates.xml
+  Cache-Control: no-cache

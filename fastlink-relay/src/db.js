@@ -507,16 +507,69 @@ export async function removeExtensionId(db, id) {
   await db.prepare(`DELETE FROM extension_ids WHERE id = ?`).bind(String(id)).run();
 }
 
+// --- desk pairing (migration 0014, src/desk.js) ------------------------------
+
+// Record a claimed desk token. The nonce is the primary key, so this is the single-use
+// check: returns true for the first claim of a nonce, false if it was already claimed.
+export async function recordDeskClaim(db, nonce, deskId, name) {
+  const r = await db
+    .prepare(
+      `INSERT INTO desk_pair_nonces (nonce, desk_id, name, claimed_at, agent_collected_at)
+       VALUES (?, ?, ?, ?, NULL)
+       ON CONFLICT(nonce) DO NOTHING`
+    )
+    .bind(String(nonce), String(deskId), String(name), now())
+    .run();
+  return !!(r.meta && r.meta.changes === 1);
+}
+
+export async function getDeskClaim(db, nonce) {
+  const row = await db
+    .prepare(`SELECT desk_id, name, claimed_at, agent_collected_at FROM desk_pair_nonces WHERE nonce = ?`)
+    .bind(String(nonce))
+    .first();
+  return row ? { deskId: row.desk_id, name: row.name, claimedAt: row.claimed_at, collectedAt: row.agent_collected_at } : null;
+}
+
+// Mark a claim's agent token collected: atomic, once, and only within windowMs of the claim.
+// Returns true if this call is the one that collects it.
+export async function collectDeskAgent(db, nonce, windowMs) {
+  const ts = now();
+  const r = await db
+    .prepare(
+      `UPDATE desk_pair_nonces SET agent_collected_at = ?
+        WHERE nonce = ? AND agent_collected_at IS NULL AND claimed_at > ?`
+    )
+    .bind(ts, String(nonce), ts - Number(windowMs))
+    .run();
+  return !!(r.meta && r.meta.changes === 1);
+}
+
+// The live device holding `name` in a user's account (device token), or null.
+export async function activeDeviceByName(db, userId, name) {
+  const row = await db
+    .prepare(`SELECT device_token FROM devices WHERE user_id = ? AND label = ? AND revoked = 0`)
+    .bind(String(userId), String(name))
+    .first();
+  return row ? row.device_token : null;
+}
+
+export async function userExists(db, userId) {
+  return !!(await db.prepare(`SELECT 1 AS x FROM users WHERE user_id = ?`).bind(String(userId)).first());
+}
+
 // --- retention ----------------------------------------------------------------
 
-// Delete activity-log rows older than `days`, and expired single-use pairing codes.
+// Delete activity-log rows older than `days`, expired single-use pairing codes and day-old desk claims.
 // Run daily by the worker's scheduled handler (index.js). Returns the rows removed.
 export const AUDIT_RETENTION_DAYS = 30;
 export async function pruneOld(db, days = AUDIT_RETENTION_DAYS) {
   const cutoff = now() - days * 86400_000;
   const a = await db.prepare(`DELETE FROM grants_audit WHERE ts < ?`).bind(cutoff).run();
   const p = await db.prepare(`DELETE FROM pairing_codes WHERE expires_at < ?`).bind(now() - 86400_000).run();
-  return { audit: a?.meta?.changes || 0, pairingCodes: p?.meta?.changes || 0 };
+  // A desk token lives ≤ 10.5 min, so a day-old claim row no longer guards against reuse.
+  const d = await db.prepare(`DELETE FROM desk_pair_nonces WHERE claimed_at < ?`).bind(now() - 86400_000).run();
+  return { audit: a?.meta?.changes || 0, pairingCodes: p?.meta?.changes || 0, deskClaims: d?.meta?.changes || 0 };
 }
 
 // --- agent tokens (migration 0007) ------------------------------------------

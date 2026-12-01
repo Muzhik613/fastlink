@@ -3,9 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const store = {};
+const local = {};
 globalThis.chrome = {
   runtime: { id: 'eiifomohibgelcdhadklpmdnoblpalde' },
-  storage: { session: { get: async (k) => ({ [k]: store[k] }), set: async (o) => Object.assign(store, o) } },
+  storage: {
+    session: { get: async (k) => ({ [k]: store[k] }), set: async (o) => Object.assign(store, o) },
+    local: { get: async (k) => ({ [k]: local[k] }) },
+  },
   webNavigation: { getAllFrames: async () => frames },
 };
 let frames = [{ frameId: 0, url: 'https://shop.test/checkout' }];
@@ -20,6 +24,17 @@ const soon = () => Math.floor(Date.now() / 1000) + 600;
 test('default policy: ON in the desk (Web Store) build, OFF in the feed build', () => {
   assert.equal(G.defaultPolicy('eiifomohibgelcdhadklpmdnoblpalde').paymentGate, true);
   assert.equal(G.defaultPolicy('ockcjadbkdfgfllidpcoamcepahfmlpf').paymentGate, false);
+});
+
+test('default policy: ON for any desk-paired browser (relay account desk:<id>), whichever copy', async () => {
+  assert.equal(G.defaultPolicy('ockcjadbkdfgfllidpcoamcepahfmlpf', 'desk:d1').paymentGate, true);
+  assert.equal(G.defaultPolicy('ockcjadbkdfgfllidpcoamcepahfmlpf', 'google:123').paymentGate, false);
+  chrome.runtime.id = 'ockcjadbkdfgfllidpcoamcepahfmlpf';
+  try {
+    assert.equal((await G.getPolicy()).paymentGate, false, 'feed copy, personal account');
+    local.relayUserId = 'desk:d1';
+    assert.equal((await G.getPolicy()).paymentGate, true, 'feed copy, desk-paired');
+  } finally { chrome.runtime.id = 'eiifomohibgelcdhadklpmdnoblpalde'; delete local.relayUserId; }
 });
 
 test('relay policy frame: validated, stored, read back; malformed frames ignored', async () => {

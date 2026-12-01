@@ -212,16 +212,20 @@ $('relayBase').addEventListener('input', syncGenCodeLink);
 // Live-refresh if the relay connects/drops while this page is open.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
-  if (changes.fastlinkConn || changes.deviceToken || changes.relayAuthError) refresh();
+  if (changes.fastlinkConn || changes.deviceToken || changes.relayAuthError || changes.deskPairError) refresh();
 });
 
 async function refresh() {
-  const c = await chrome.storage.local.get(['deviceToken', 'relayBase', 'fastlinkConn', 'relayEnabled']);
+  const c = await chrome.storage.local.get(['deviceToken', 'relayBase', 'fastlinkConn', 'relayEnabled', 'relayUserId', 'deskPairError']);
   const base = c.relayBase || DEFAULT_RELAY_BASE;
   if (c.relayBase) $('relayBase').value = c.relayBase;
   const relayDisabled = c.relayEnabled === false;
   const connected = !!c.deviceToken && !relayDisabled;
   paintConnected(connected, base);
+  if (connected && String(c.relayUserId || '').startsWith('desk:')) {
+    $('step1-detail').textContent = `Paired to desk ${c.relayUserId.slice(5)}.`;
+  }
+  if (c.deskPairError?.message) showMsg(`Desk pairing failed: ${c.deskPairError.message}`, 'err');
   syncGenCodeLink();
   if (connected) loadName();
 }

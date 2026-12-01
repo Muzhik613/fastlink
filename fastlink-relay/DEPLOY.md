@@ -125,6 +125,17 @@ openssl rand -hex 32 | wrangler secret put RELAY_ADMIN_TOKEN
 Unset → every `/admin/*` route answers 404 (fast_feedback still stores rows).
 Callers send `Authorization: Bearer <RELAY_ADMIN_TOKEN>`.
 
+### Desk pairing (`/pair/desk*`, `/svc/desk/*`; contract `docs/DESK-PAIRING.md`)
+
+```bash
+openssl rand -hex 32 | wrangler secret put RELAY_PAIR_SECRET   # same value in the kit: it signs desk tokens
+openssl rand -hex 32 | wrangler secret put RELAY_KIT_SECRET    # the kit's bearer for /svc/desk/<deskId>/browsers
+```
+
+Unset `RELAY_PAIR_SECRET` → `/pair/desk` and `/pair/desk/claim` answer 503. Unset
+`RELAY_KIT_SECRET` → `/svc/desk/*` answers 404. Needs migration `0014_desk_pairing.sql`.
+The update feed is served from `public/feed/` as static assets (`[assets]` in wrangler.toml).
+
 ### Pre-redesign pin keys (done)
 
 The one-time sweep of `dev:pin:*` / `dev:spin:*` / `dev:default` ran on 2026-11-06

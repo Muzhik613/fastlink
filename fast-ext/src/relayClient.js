@@ -578,6 +578,57 @@ export async function authorizeViaTabPoll(relayBase) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Desk pairing (docs/DESK-PAIRING.md): the kit mints a signed one-time token
+// (policy file pairToken on a box, or the relay's /pair/desk page hand-off) and
+// we trade it for a device token on the desk's relay account (userId desk:<id>).
+// Same persistRelayPairing tail; the caller brings the relay up live. The relay
+// names the browser (token's name, default "assistant"); names stay relay-side.
+// ---------------------------------------------------------------------------
+const DESK_CLAIM_ERRORS = {
+  400: 'The desk pairing token is malformed.',
+  401: 'The desk pairing token was rejected (bad signature).',
+  409: 'This desk pairing token was already used. Ask the desk for a fresh one.',
+  410: 'This desk pairing token expired. Ask the desk for a fresh one.',
+};
+
+// The nonce of a desk token (`b64u(JSON).b64u(sig)`), or null when unreadable.
+// Not verified here: the relay checks the signature.
+export function deskTokenNonce(t) {
+  if (typeof t !== 'string') return null;
+  const seg = t.split('.')[0];
+  if (!seg) return null;
+  try {
+    const b64 = seg.replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
+    const json = new TextDecoder().decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0)));
+    const nonce = JSON.parse(json)?.nonce;
+    return typeof nonce === 'string' && nonce ? nonce : null;
+  } catch { return null; }
+}
+
+export async function claimDeskToken(t, relayBase) {
+  const base = (String(relayBase || '').trim() || DEFAULT_RELAY_BASE).replace(/\/+$/, '');
+  if (typeof t !== 'string' || !t) throw new Error('No desk pairing token.');
+  let res, body = {};
+  try {
+    res = await fetch(`${base}/pair/desk/claim`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ t }),
+    });
+  } catch (e) {
+    throw new Error(`Could not reach the relay at ${base} (${e?.message || e}).`);
+  }
+  try { body = await res.json(); } catch { body = {}; }
+  if (!res.ok) throw new Error(DESK_CLAIM_ERRORS[res.status] || body?.error || `Desk pairing failed (HTTP ${res.status}).`);
+  const { deviceToken, userId, name } = body;
+  if (!deviceToken) throw new Error('Relay did not return a device token.');
+  const wssUrl = body.wssUrl || `${base.replace(/^http/, 'ws')}/ext`;
+  await persistRelayPairing({ deviceToken, base, wssUrl, userId });
+  return { userId: userId || null, wssUrl, name: name || null };
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // 32 random bytes → base64url: a 256-bit poll key. The relay accepts ≥22 chars
@@ -589,8 +640,8 @@ function randomPollId() {
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-// Shared storage-write tail for ALL pairing paths (manual code + web-auth + tab-poll).
-// Writes the relay config, enables the relay, and clears any stale auth-error banner.
+// Shared storage-write tail for ALL pairing paths (manual code + web-auth + tab-poll + desk token).
+// Writes the relay config, enables the relay, and clears any stale auth / desk-pair error.
 async function persistRelayPairing({ deviceToken, base, wssUrl, userId }) {
   await chrome.storage.local.set({
     deviceToken,
@@ -598,6 +649,7 @@ async function persistRelayPairing({ deviceToken, base, wssUrl, userId }) {
     relayWssUrl: wssUrl,
     relayUserId: userId || null,
     relayAuthError: null,
+    deskPairError: null,
     relayEnabled: true,
   });
 }

@@ -47,6 +47,7 @@ function syncGenCodeLink() {
 }
 const STORAGE_KEYS = [
   'relayEnabled', 'deviceToken', 'relayBase', 'relayWssUrl', 'relayUserId', 'relayAuthError', 'fastlinkConn',
+  'deskPairError',
 ];
 
 // state -> [pill class, label]
@@ -105,11 +106,15 @@ async function render() {
   else                         relayState = conn.relay?.state || 'disconnected';
   setPill('relay-pill', 'relay-dot', relayState);
 
-  // Relay detail line.
+  // Relay detail line. A desk-paired browser (relay account desk:<id>) says which desk.
   const detail = $('status-detail');
+  const deskId = String(c.relayUserId || '').startsWith('desk:') ? c.relayUserId.slice(5) : null;
   if (relayConfigured && !relayDisabled) {
-    detail.replaceChildren('Paired to ', codeEl(c.relayBase || '?'));
-    if (c.relayUserId) detail.append(' as user ', codeEl(c.relayUserId));
+    if (deskId) detail.replaceChildren('Paired to desk ', codeEl(deskId));
+    else {
+      detail.replaceChildren('Paired to ', codeEl(c.relayBase || '?'));
+      if (c.relayUserId) detail.append(' as user ', codeEl(c.relayUserId));
+    }
     detail.append('. Device token ', codeEl(mask(c.deviceToken)), '.');
   } else if (c.relayAuthError) {
     detail.textContent = c.relayAuthError;
@@ -117,6 +122,9 @@ async function render() {
     detail.textContent = 'Paired, but the cloud relay is disconnected — Reconnect relay to drive this browser again.';
   } else {
     detail.textContent = 'Not paired with the cloud relay yet — pair below.';
+  }
+  if (c.deskPairError?.message) {
+    detail.append(` Desk pairing failed (${new Date(c.deskPairError.at).toLocaleString()}): ${c.deskPairError.message}`);
   }
 
   // Pairing card: show the "✓ Paired as <user>" confirmation once this browser
@@ -129,7 +137,8 @@ async function render() {
       confirm.style.display = 'flex';
       const txt = $('pair-confirm-text');
       if (txt) {
-        if (c.relayUserId) txt.replaceChildren('Paired as ', codeEl(c.relayUserId), '.');
+        if (deskId) txt.replaceChildren('Paired to desk ', codeEl(deskId), '.');
+        else if (c.relayUserId) txt.replaceChildren('Paired as ', codeEl(c.relayUserId), '.');
         else txt.textContent = 'This browser is paired with the relay.';
       }
     } else {
@@ -594,7 +603,7 @@ $('reload-btn').addEventListener('click', () => chrome.runtime.reload());
 // (e.g. from the popup or another view).
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local') {
-    if (changes.fastlinkConn || changes.relayAuthError) render();
+    if (changes.fastlinkConn || changes.relayAuthError || changes.relayUserId || changes.deskPairError) render();
     if (changes.deviceToken || changes.relayEnabled) { render(); renderControls(); renderRelayDevices(); }
     if (changes[ADVANCED_CONTROL_KEY]) renderDebugger();
     if (changes.fastlinkNotify) renderNotifyToggle();

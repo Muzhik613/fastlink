@@ -10,6 +10,10 @@
 //   POST     /pair/claim           — the extension exchanges a code for a device token
 //   POST     /agent/pair           — the fast-dxt helper exchanges a code for an agent token (fla_…)
 //   GET/POST /agent/machines       — a paired machine lists / revokes its owner's machines (Bearer fla_…)
+//   GET      /pair/desk?t=          — desk pairing page: hands a kit-signed token to FastLink (src/desk.js)
+//   POST     /pair/desk/claim       — the extension exchanges a desk token for a device token (src/desk.js)
+//   GET      /pair/desk/<nonce>/agent?k= — the engine collects the desk's agent token once, k = kit HMAC proof (src/desk.js)
+//   GET      /svc/desk/<deskId>/browsers — kit reads a desk's browsers (Bearer RELAY_KIT_SECRET; src/desk.js)
 //   GET      /admin/feedback       — operator read of fast_feedback rows (RELAY_ADMIN_TOKEN)
 //   *        /ext                  — WSS upgrade; resolve device token -> user's DO
 //   GET      /  /health            — health check
@@ -31,6 +35,7 @@
 import { handleHandoffRoute } from './handoff.js';
 import * as db from './db.js';
 import { TRY_ACTIONS, runTryAction, tryPageBody } from './try.js';
+import { handleDeskRoute } from './desk.js';
 
 // ---------------------------------------------------------------------------
 // Tunables
@@ -69,6 +74,7 @@ export function makeDefaultHandler() {
       try {
         const url = new URL(request.url);
         if (url.pathname.startsWith('/h/')) return handleHandoffRoute(request, env);
+        if (url.pathname.startsWith('/pair/desk') || url.pathname.startsWith('/svc/desk/')) return handleDeskRoute(request, env);
         switch (url.pathname) {
           case '/authorize':
             return handleAuthorize(request, env);
@@ -501,13 +507,13 @@ async function handleTryRun(request, env) {
     const rl = await db.hitRateLimit(env.DB, `try:user:${userId}`, TRY_RUN_LIMIT, 3600);
     if (!rl.allowed) return tryJson({ error: `Too many tries; wait ${rl.retryAfterSec}s.` }, 429);
   }
-  const result = await runTryAction(tryCallTool(env, request, userId), action, { browser, tabId, relayOrigin: new URL(relayBase(env) || request.url).origin });
+  const result = await runTryAction(userToolCaller(env, request, userId, 'try', 'FastLink try page'), action, { browser, tabId, relayOrigin: new URL(relayBase(env) || request.url).origin });
   return tryJson(result);
 }
 
 // One MCP tools/call into the user's DO, exactly as an AI app's call arrives there.
-// X-Fastlink-Caller 'try' is neither 'agent' nor 'oauth' (no sealed calls).
-function tryCallTool(env, request, userId) {
+// `caller` ('try', 'kit') is neither 'agent' nor 'oauth' (no sealed calls).
+export function userToolCaller(env, request, userId, caller, userAgent) {
   const stub = env.USER_RELAY.get(env.USER_RELAY.idFromName(String(userId)));
   const url = new URL(request.url).origin + '/__mcp';
   let n = 0;
@@ -517,8 +523,8 @@ function tryCallTool(env, request, userId) {
       headers: {
         'content-type': 'application/json',
         'X-Fastlink-User-Id': String(userId),
-        'X-Fastlink-Caller': 'try',
-        'user-agent': 'FastLink try page',
+        'X-Fastlink-Caller': caller,
+        'user-agent': userAgent,
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: ++n, method: 'tools/call', params: { name, arguments: args } }),
     }));
@@ -627,6 +633,11 @@ async function handlePairClaim(request, env) {
 // ===========================================================================
 const AGENT_LABEL_MAX = 64;
 
+// A machine's label as given at pairing: control characters stripped, ≤64 chars, null if empty.
+export function agentLabel(raw) {
+  return String(raw || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, AGENT_LABEL_MAX) || null;
+}
+
 async function handleAgentPair(request, env) {
   if (request.method !== 'POST') return jsonResponse({ error: 'method_not_allowed' }, 405);
 
@@ -641,7 +652,7 @@ async function handleAgentPair(request, env) {
   const claim = await db.claimPairingCode(env.DB, code);
   if (!claim) return jsonResponse({ error: 'invalid_or_expired_code' }, 400);
 
-  const label = String((body && body.name) || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, AGENT_LABEL_MAX) || null;
+  const label = agentLabel(body && body.name);
   const agentToken = 'fla_' + randomToken();
   await db.createAgent(env.DB, claim.userId, agentToken, label);
   await db.logAudit(env.DB, claim.userId, 'agent_pair', { label });
@@ -914,7 +925,7 @@ async function validExtRedirect(env, raw) {
 // Extension ids that may complete one-click sign-in: the built-in EXTENSION_ID
 // (wrangler.toml) plus any added at runtime (POST /admin/extension-ids, e.g. the Web
 // Store copy's id), so adding one needs no deploy.
-async function allowedExtIds(env) {
+export async function allowedExtIds(env) {
   const ids = [];
   const base = String(env.EXTENSION_ID || '');
   if (/^[a-p]{32}$/.test(base)) ids.push(base);
@@ -1373,7 +1384,7 @@ function relayBase(env) {
   return String(env.RELAY_BASE || '').replace(/\/+$/, '');
 }
 
-function wssBase(env) {
+export function wssBase(env) {
   return relayBase(env).replace(/^http/i, 'ws'); // https->wss, http->ws
 }
 
@@ -1534,7 +1545,7 @@ const signMagic = (env, obj) => signWith(magicSecret(env), obj);
 const verifyMagic = (env, token) => verifyWith(magicSecret(env), token);
 
 // Constant-time string comparison (avoids leaking the shared secret via timing).
-function timingSafeEqual(a, b) {
+export function timingSafeEqual(a, b) {
   const ab = new TextEncoder().encode(String(a));
   const bb = new TextEncoder().encode(String(b));
   // Compare a fixed-length digest so length itself doesn't branch early.
@@ -1606,7 +1617,7 @@ function randomCode() {
   return out;
 }
 
-function randomToken() {
+export function randomToken() {
   return b64urlEncodeBytes(crypto.getRandomValues(new Uint8Array(DEVICE_TOKEN_BYTES)));
 }
 
@@ -1629,7 +1640,7 @@ function b64urlEncodeBytes(bytes) {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function b64urlToBytes(s) {
+export function b64urlToBytes(s) {
   let t = String(s).replace(/-/g, '+').replace(/_/g, '/');
   while (t.length % 4) t += '=';
   const bin = atob(t);
@@ -1642,7 +1653,7 @@ function b64urlEncodeStr(str) {
   return b64urlEncodeBytes(new TextEncoder().encode(str));
 }
 
-function b64urlDecodeStr(s) {
+export function b64urlDecodeStr(s) {
   return new TextDecoder().decode(b64urlToBytes(s));
 }
 
@@ -1655,7 +1666,7 @@ function hex(bytes) {
 // ===========================================================================
 // HTTP response helpers
 // ===========================================================================
-function jsonResponse(obj, status = 200) {
+export function jsonResponse(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
     status,
     headers: {
@@ -1682,7 +1693,7 @@ function wsReject(code, reason) {
   return new Response(null, { status: 101, webSocket: pair[0] });
 }
 
-function corsPreflight() {
+export function corsPreflight() {
   return new Response(null, {
     status: 204,
     headers: {
@@ -1694,7 +1705,7 @@ function corsPreflight() {
   });
 }
 
-function htmlPage(title, bodyHtml, status = 200, extraHeaders = {}) {
+export function htmlPage(title, bodyHtml, status = 200, extraHeaders = {}) {
   const html = `<!doctype html><html lang="en"><head>
 <meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>${escapeHtml(title)} — FastLink</title>
@@ -1717,7 +1728,7 @@ ${bodyHtml}
   return new Response(html, { status, headers: { 'content-type': 'text/html; charset=utf-8', ...extraHeaders } });
 }
 
-function escapeHtml(s) {
+export function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 function escapeAttr(s) {

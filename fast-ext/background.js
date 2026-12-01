@@ -5,6 +5,7 @@ import { getTargetTabId }                         from './src/actions/tab.js';
 import { installTrail }                           from './src/actions/trail.js';
 import { isInjectableUrl }                        from './src/util.js';
 import { reloadSelf }                             from './src/reloadSelf.js';
+import { pairFromManagedPolicy, deskPairFromPage, managedPairToken } from './src/deskPair.js';
 
 startBufferListeners();
 
@@ -446,6 +447,33 @@ chrome.storage.local.get(['relayEnabled', 'deviceToken', 'relayWssUrl', 'relayBa
   reconcile();   // write the initial state (covers the unpaired / disabled case)
 });
 
+// After any pairing wrote a new token: drop the live transport (it captured the
+// old token at start) and dial again from storage. No extension reload, so the
+// page that paired survives to prompt for this browser's name.
+async function restartRelayLive() {
+  const c = await chrome.storage.local.get(['deviceToken', 'relayWssUrl', 'relayBase', 'relayEnabled']);
+  if (relay) { stopRelay(); relay = null; }
+  if (c.relayEnabled !== false) startRelay(c);
+  reconcile();
+  return !!relay;
+}
+
+// Desk pairing (src/deskPair.js, docs/DESK-PAIRING.md §3). A box's Chrome policy
+// carries pairToken: claimed on every worker start (which covers browser launch
+// and install/update) and whenever the policy changes; a nonce is tried once.
+pairFromManagedPolicy(restartRelayLive);
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'managed' && changes.pairToken) pairFromManagedPolicy(restartRelayLive);
+});
+// The relay's /pair/desk page hands its token over (externally_connectable:
+// relay origin only; deskPair checks the sender). Top level: it must wake the worker.
+chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
+  const reply = deskPairFromPage(msg, sender, restartRelayLive);
+  if (!reply) return false;
+  reply.then(sendResponse);
+  return true;
+});
+
 // ---------------------------------------------------------------------------
 // Onboarding + live re-pair (no reload).
 // ---------------------------------------------------------------------------
@@ -459,7 +487,10 @@ chrome.runtime.onInstalled.addListener((details) => {
     chrome.storage.local.remove(['fastlinkMode', 'localEnabled', 'fastlinkInstallId', 'fastlinkSlotBusy']).catch(() => {});
   }
   if (details?.reason !== 'install') return;
-  try { chrome.tabs.create({ url: chrome.runtime.getURL('onboarding.html') }); } catch {}
+  // A desk box (policy pairToken) pairs itself: nobody there needs the welcome page.
+  managedPairToken().then((t) => {
+    if (!t) chrome.tabs.create({ url: chrome.runtime.getURL('onboarding.html') }).catch(() => {});
+  });
 });
 
 // The onboarding/options page pairs the relay (web-auth or manual code) and then
@@ -468,15 +499,7 @@ chrome.runtime.onInstalled.addListener((details) => {
 // steps. Registered synchronously at top level (MV3) so it can wake a dead worker.
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === 'fastlink:relay-paired') {
-    chrome.storage.local.get(['deviceToken', 'relayWssUrl', 'relayBase', 'relayEnabled']).then((c) => {
-      // A RE-pair: the live transport captured the old token at start, so drop
-      // it and dial again with the new one — still no extension reload, so the
-      // page that paired survives to prompt for this browser's name.
-      if (relay) { stopRelay(); relay = null; }
-      if (c.relayEnabled !== false) startRelay(c);
-      reconcile();
-      sendResponse({ ok: true, relayStarted: !!relay });
-    });
+    restartRelayLive().then((relayStarted) => sendResponse({ ok: true, relayStarted }));
     return true;   // async sendResponse
   }
 

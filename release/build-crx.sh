@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Pack a signed FastLink .crx (CRX3) from the COMMITTED fast-ext/ (git HEAD).
 # Usage: release/build-crx.sh <version>   e.g. release/build-crx.sh 0.4.5
-# Output: $BUILD/fastlink-<version>.crx (a Windows-visible path, ready for `gh release`).
+# Output: $BUILD/fastlink-<version>.crx, and the update feed fastlink-relay/public/feed/ (updates.xml + that one
+# .crx, served at https://relay.ytx.app/feed/ after `wrangler deploy` from fastlink-relay/).
 #
 # Packs with Linux google-chrome when present (hvm), else Windows chrome.exe from WSL
 # (staging then lives on a Windows path, since chrome.exe can't read WSL paths).
@@ -38,3 +39,18 @@ mv "$BUILD/ext.crx" "$BUILD/fastlink-$VERSION.crx"
 (cd "$BUILD" && rm -f "fastlink-extension-$VERSION.zip" && cp -r ext fastlink-extension && zip -qr "fastlink-extension-$VERSION.zip" fastlink-extension && rm -rf fastlink-extension)
 echo "built: $BUILD/fastlink-$VERSION.crx  $BUILD/fastlink-extension-$VERSION.zip"
 sha256sum "$BUILD/fastlink-$VERSION.crx"
+
+# One feed: replace the previous .crx and point updates.xml at this one (docs/DESK-PAIRING.md §5).
+FEED="$REPO/fastlink-relay/public/feed"
+mkdir -p "$FEED"
+rm -f "$FEED"/fastlink-*.crx
+cp "$BUILD/fastlink-$VERSION.crx" "$FEED/"
+cat > "$FEED/updates.xml" <<XML
+<?xml version='1.0' encoding='UTF-8'?>
+<gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>
+  <app appid='ockcjadbkdfgfllidpcoamcepahfmlpf'>
+    <updatecheck codebase='https://relay.ytx.app/feed/fastlink-$VERSION.crx' version='$VERSION' />
+  </app>
+</gupdate>
+XML
+echo "feed: $FEED (commit it, then wrangler deploy from fastlink-relay/)"

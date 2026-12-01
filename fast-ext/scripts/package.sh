@@ -41,6 +41,7 @@ node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8'))" \
 # manifest actually references (the colored state icons are used at runtime).
 INCLUDE=(
   manifest.json
+  managed_schema.json
   background.js
   popup.html
   popup.js

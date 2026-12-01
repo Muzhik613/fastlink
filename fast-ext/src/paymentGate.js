@@ -3,8 +3,8 @@
 // coordinate clicks, key presses, screenshots and page JavaScript, unless the kit has a CONSUMED payment approval
 // for the tab's domain. Fails closed: no policy token, kit unreachable or any unexpected answer = refused.
 //
-// The setting comes from the relay ('policy' frame, set by the kit) or, until one arrives, from the build: ON in the
-// desk build (the Chrome Web Store id), OFF in the self-hosted feed / unpacked copy. Nothing in a tool call changes it.
+// The setting comes from the relay ('policy' frame, set by the kit) or, until one arrives, the default: ON for the
+// Web Store copy or any desk-paired browser (relay account desk:<id>), OFF otherwise. Nothing in a tool call changes it.
 // Card rules (what is a card field, a payment host, a pay control) are cardMask.js's.
 
 import './cardMask.js';
@@ -19,8 +19,9 @@ export const WHOLE_TAB = new Set(['fast_click_xy', 'fast_key_press', 'fast_scree
 export const TARGETED = new Set(['fast_click', 'fast_fill', 'fast_select_option', 'fast_type']);
 
 // ── policy ──────────────────────────────────────────────────────────────────
-export function defaultPolicy(extensionId) {
-  return { paymentGate: extensionId === DESK_EXTENSION_ID, kitUrl: null, gateToken: null, source: 'build' };
+export function defaultPolicy(extensionId, relayUserId) {
+  const desk = extensionId === DESK_EXTENSION_ID || String(relayUserId || '').startsWith('desk:');
+  return { paymentGate: desk, kitUrl: null, gateToken: null, source: 'build' };
 }
 // A relay 'policy' frame → the stored policy, or null when the frame is malformed (ignored).
 export function policyFromFrame(msg) {
@@ -33,9 +34,11 @@ const sessionStore = () => { try { return chrome.storage.session; } catch { retu
 export async function getPolicy() {
   let stored = null;
   try { stored = (await sessionStore()?.get(POLICY_KEY))?.[POLICY_KEY] || null; } catch {}
-  let id = '';
+  if (stored) return stored;
+  let id = '', userId = null;
   try { id = chrome.runtime.id; } catch {}
-  return stored || defaultPolicy(id);
+  try { userId = (await chrome.storage.local.get('relayUserId'))?.relayUserId || null; } catch {}
+  return defaultPolicy(id, userId);
 }
 export async function setPolicyFromRelay(msg) {
   const p = policyFromFrame(msg);

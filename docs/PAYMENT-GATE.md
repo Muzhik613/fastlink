@@ -15,10 +15,10 @@ gate keeps Claude from **using** the card without a consumed approval, whatever 
 
 ## 1. Where it applies
 - A per-browser setting, `paymentGate` (§5).
-- Default **ON** in the desk build: the Chrome Web Store copy (extension id `eiifomohibgelcdhadklpmdnoblpalde`,
-  which desks install).
-- Default **OFF** in the self-hosted feed / unpacked copy (`ockcjadbkdfgfllidpcoamcepahfmlpf`: hvm-boss Dunkin/Jewel,
-  family browsers). Their `/order` presses are code-guarded on their side.
+- Default **ON** for the Web Store copy (extension id `eiifomohibgelcdhadklpmdnoblpalde`) or any desk-paired browser
+  (relay account `desk:<deskId>`, `DESK-PAIRING.md`), whichever copy it runs.
+- Default **OFF** otherwise: a self-hosted feed / unpacked copy (`ockcjadbkdfgfllidpcoamcepahfmlpf`) on a personal
+  account (hvm-boss Dunkin/Jewel, family browsers). Their `/order` presses are code-guarded on their side.
 - The kit can turn it on or off per browser (§5). Nothing a tool call carries can change it.
 - The extension checks it at every call. With the gate ON, every rule below holds.
 
@@ -90,19 +90,9 @@ Options:
   refused.
 - The policy applies to every browser of the relay account bound to that desk (§5a).
 
-### 5a. Desk ↔ relay account binding (agreed; relay + kit to build)
-- For desks, a kit-minted signed pairing token **replaces** the human pair code. The relay keeps pair codes for
-  non-desk users only.
-- **Token:** `base64url(JSON{deskId, exp ≤ 10 min, nonce})` + `.` + `base64url(HMAC-SHA256(RELAY_PAIR_SECRET, header))`.
-  - It is single use: the relay records the nonce.
-  - `RELAY_PAIR_SECRET` is separate from `RELAY_KIT_SECRET` (one key per purpose).
-  - Kit mints it behind the desk key (e.g. `GET /desk/fastlink-pairing`).
-- **Agreed (FAIL-261201-002830-9njz):** the engine opens `https://relay.ytx.app/pair/desk?t=<token>` in the client's
-  Chrome profile, which is signed in to FastLink.
-  - The relay binds the deskId to **that signed-in account** (so the policy reaches its browsers).
-  - It mints the machine's agent pairing, which the engine collects with the same token.
-  - A consumed or expired token answers `410` / `409`; the engine asks kit for a fresh one.
-- **Secrets:** generated on hvm and set on the relay. A 0600 handoff file goes to kit, then is deleted.
+### 5a. Desk ↔ relay account binding
+Moved to `DESK-PAIRING.md` (the desk is the relay account `desk:<deskId>`, so the policy reaches every browser of
+that account).
 
 Original recommendation: **1**. A desk-build browser with no policy yet keeps the gate ON and has no token, so every gated
 action is refused (fail closed).

@@ -184,13 +184,14 @@ test('/admin/extension-ids: admin-only list of extra ids for one-click sign-in',
   assert.deepEqual(r2.ids, ['ockcjadbkdfgfllidpcoamcepahfmlpf']);
 });
 
-test('pruneOld: drops activity-log rows older than 30 days and expired pairing codes', async () => {
+test('pruneOld: drops activity-log rows older than 30 days, expired pairing codes and day-old desk claims', async () => {
   const { pruneOld } = await import('../src/db.js');
   const db = fakeD1();
   db.raw.prepare(`INSERT INTO users (user_id, email, created_at) VALUES ('u', 'u@x', 1)`).run();
   const day = 86400_000, now = Date.now();
   db.raw.prepare(`INSERT INTO grants_audit (user_id, ts, action, detail) VALUES ('u', ?, 'old', '{}'), ('u', ?, 'new', '{}')`).run(now - 31 * day, now - 29 * day);
   db.raw.prepare(`INSERT INTO pairing_codes (code, user_id, expires_at) VALUES ('OLD', 'u', ?), ('NEW', 'u', ?)`).run(now - 2 * day, now + 600_000);
-  assert.deepEqual(await pruneOld(db), { audit: 1, pairingCodes: 1 });
+  db.raw.prepare(`INSERT INTO desk_pair_nonces (nonce, desk_id, name, claimed_at) VALUES ('old-nonce', 'd', 'assistant', ?), ('new-nonce', 'd', 'assistant', ?)`).run(now - 2 * day, now);
+  assert.deepEqual(await pruneOld(db), { audit: 1, pairingCodes: 1, deskClaims: 1 });
   assert.deepEqual(db.raw.prepare(`SELECT action FROM grants_audit`).all().map((r) => r.action), ['new']);
 });

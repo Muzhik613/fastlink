@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "pairToken": {
+      "title": "Desk pairing token",
+      "description": "One-time desk pairing token minted by the desk kit (docs/DESK-PAIRING.md). FastLink claims each token once.",
+      "type": "string"
+    }
+  }
+}

@@ -1,7 +1,7 @@
 # Installing FastLink (self-updating policy install)
 
 FastLink is installed by a browser **policy** that points Chrome at FastLink's own update
-feed (`release/updates.xml`). Chrome installs it and updates it by itself about every
+feed (`https://relay.ytx.app/feed/updates.xml`, see `../README.md`). Chrome installs it and updates it by itself about every
 5 hours (or right away: `chrome://extensions` → Developer mode → **Update**).
 Extension id: `ockcjadbkdfgfllidpcoamcepahfmlpf`.
 
@@ -14,12 +14,14 @@ Extension id: `ockcjadbkdfgfllidpcoamcepahfmlpf`.
 ## Linux
 
 ```sh
-sudo sh install-linux.sh          # writes the policy for Chrome and Chromium
+sudo sh install-linux.sh                       # writes the policy for Chrome and Chromium
+sudo sh install-linux.sh --pair-token <token>  # desk box: also pairs it to the desk (docs/DESK-PAIRING.md)
 # fully quit and restart the browser
 sudo sh install-linux.sh --remove # uninstall
 ```
 
-It writes `fastlink.json` into `/etc/opt/chrome/policies/managed/`,
+It writes one `fastlink.json` (`ExtensionSettings`: force-installed, toolbar-pinned; optional
+desk `pairToken` under `3rdparty`) into `/etc/opt/chrome/policies/managed/`,
 `/etc/chromium/policies/managed/` and `/etc/chromium-browser/policies/managed/`.
 In a container, mount a directory holding that file at `/etc/chromium/policies/managed`
 (read-only).
