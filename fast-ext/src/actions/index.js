@@ -1,5 +1,6 @@
 import { handleTabAction, getTargetTab, getTargetTabId } from './tab.js';
 import { showCallDetails, extraActions } from '../callHooks.js';
+import { guarded } from './leaveGuard.js';
 import { takeScreenshot }  from './screenshot.js';
 import { getText }         from './text.js';
 import { clickXY, typeText, wheelScroll } from './input.js';
@@ -195,7 +196,8 @@ export async function dispatchAction(action, rawArgs) {
     // card numbers are masked in every string of every result (cardMask.js redactDeep)
     const tRun = Date.now();
     // fast_fetch returns a site API's raw body to a service: masking 13-19 digit runs would corrupt it (EAN-13 product codes)
-    const raw = await runOne(action, args);
+    // a 'Leave site?' raised while an action that can navigate runs is FastLink's doing (leaveGuard.js)
+    const raw = await guarded(action, args.tabId, () => runOne(action, args));
     // a watch's items are the caller's own fields: never slimmed like snapshot items (which drop `name`/`text`)
     const r = action === 'fast_fetch' ? slimResult(raw) : RAW_ITEMS.has(action) ? CM.redactDeep(raw) : slimResult(CM.redactDeep(raw));
     // debug-only phase timings (page.js `_debug`): add the service worker's whole time — frame

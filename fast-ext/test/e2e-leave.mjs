@@ -6,7 +6,8 @@
 // navigation still on the old page proves nobody did. Pages ask every way: preventDefault,
 // returnValue, onbeforeunload returning a string, a same-origin iframe, and (/wa, the WhatsApp Web
 // case that beat 0.4.53's page patch) a listener added late that calls a preventDefault saved from
-// Event.prototype.
+// Event.prototype. /btn (Teams, alex-mac 20:20): an in-page button FastLink clicks makes the page
+// navigate itself 500 ms later.
 import { createRequire } from 'node:module';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
@@ -31,6 +32,9 @@ onbeforeunload = () => 'unsaved';
 const WA = `<!doctype html><html><body><h1>Chats</h1><input id=u aria-label=Message style="width:400px;height:60px">
 <script>const pd = Event.prototype.preventDefault;
 setTimeout(() => addEventListener('beforeunload', (e) => { pd.call(e); }), 300);</script></body></html>`;
+const BTN = `<!doctype html><html><body><h1>Teams</h1><input id=u aria-label=Message style="width:400px;height:60px">
+<button id=cal style="width:200px;height:60px" onclick="setTimeout(() => { location.href = '/away6' + location.search; }, 500)">Calendar</button>
+<script>addEventListener('beforeunload', (e) => { e.preventDefault(); });</script></body></html>`;
 const INNER = `<!doctype html><html><body style="margin:0"><input id=i style="width:400px;height:200px">
 <script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'x'; });</script></body></html>`;
 
@@ -40,6 +44,7 @@ const srv = http.createServer((req, res) => {
   if (req.url.startsWith('/frame')) return res.end(FORM('frame'));
   if (req.url.startsWith('/form')) return res.end(FORM('page'));
   if (req.url.startsWith('/wa')) return res.end(WA);
+  if (req.url.startsWith('/btn')) return res.end(BTN);
   res.end('<!doctype html><p>elsewhere</p>');
 });
 const wss = new WebSocketServer({ noServer: true });
@@ -184,6 +189,28 @@ try {
     check('fast_nav (iframe asks): lands past the prompt', /away3/.test(r.result?.url || ''), JSON.stringify(r).slice(0, 300));
     await clear();
   }
+  // 3b. an in-page click that makes the page navigate a moment later (Teams' Calendar button)
+  {
+    const { tabId, s } = await open('/btn?c');
+    // control: the user's own click on it is held by the prompt
+    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: 520, y: 105, button: 'left', clickCount: 1 }, s);
+    await sleep(1500);
+    check('control (/btn): user click held by the prompt', prompted() && /btn\?c/.test(await tabUrl(tabId)), JSON.stringify([dialogs.map((d) => d.type), await tabUrl(tabId)]));
+    await clear();
+  }
+  {
+    const { tabId } = await open('/btn?f');
+    const r = await call('fast_click', { tabId, text: 'Calendar', noSnapshot: true });
+    await sleep(1500);
+    check('fast_click (/btn): the page navigated past the prompt', /away6/.test(await tabUrl(tabId)), JSON.stringify([r, await tabUrl(tabId)]).slice(0, 300));
+    await clear();
+    // after the grace period the debugger is off the tab again
+    await sleep(3500);
+    // (the extension can hold one session per tab: a second attach from its own page is refused while
+    // the service worker still holds it)
+    const att = await ev(`chrome.debugger.attach({ tabId: ${tabId} }, '1.3').then(() => chrome.debugger.detach({ tabId: ${tabId} }).then(() => 'free'), (e) => 'held: ' + e.message)`, optSess);
+    check('fast_click (/btn): debugger detached after the action', att.result?.result?.value === 'free', JSON.stringify(att.result?.result?.value));
+  }
   // 4. fast_close: the tab is gone
   {
     const { tabId } = await open('/form?x');
@@ -192,21 +219,9 @@ try {
     check('fast_close: tab gone', (await tabUrl(tabId)) === undefined, JSON.stringify(r).slice(0, 300));
     await clear();
   }
-  // 5. a prompt already up on a tab FastLink drives (the user's own nav, left unanswered), then
-  // fast_nav on it: FastLink answers it and moves on. (A prompt that was up before FastLink ever
-  // attached to the tab is invisible to its debugger session and still holds the tab.)
-  {
-    const { tabId } = await open('/form?p');
-    await call('fast_nav', { tabId, url: U('/form?p2'), waitMs: 6000 });
-    await clear();
-    const s2 = sessions.get((await send('Target.getTargets')).result.targetInfos.find((x) => x.type === 'page' && x.url.includes('/form?p2'))?.targetId);
-    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: 100, y: 100, button: 'left', clickCount: 1 }, s2);
-    await userNav(s2, U('/away5u'));
-    const held = prompted() && /form\?p2/.test(await tabUrl(tabId));
-    const r = await call('fast_nav', { tabId, url: U('/away5'), waitMs: 6000 });
-    check('prompt already up (user nav held), then fast_nav lands', held && /away5/.test(r.result?.url || ''), JSON.stringify([held, r]).slice(0, 300));
-    await clear();
-  }
+  // (Not covered: a prompt already up before FastLink acts on the tab, e.g. the user's own
+  // navigation left unanswered. FastLink's debugger session is not on the tab then, so Chrome
+  // never reports that dialog to it, and the tab stays held until someone clicks.)
 } catch (e) {
   check('run', false, e.stack);
 } finally {

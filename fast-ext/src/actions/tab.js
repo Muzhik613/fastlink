@@ -2,7 +2,7 @@ import { getActiveTab, missingTabError } from '../util.js';
 import { setTargetTab, clearTargetTab, resolveTargetTab } from './targetTab.js';
 import { trailOf } from './trail.js';
 import { listSheets } from './sheet.js';
-import { quietLeave, endQuietLeave } from './leaveGuard.js';
+import { openGuard, closeGuard } from './leaveGuard.js';
 
 // ── SINGLE SOURCE OF TRUTH for "which tab does the assistant act on?" ──────────────
 // Every action/snapshot/overlay must resolve its tab through these, NOT through
@@ -197,7 +197,7 @@ async function navigateTab({ url, waitMs, tabId: callTabId }) {
   const tab = await getTargetTab(callTabId);
   if (!tab) return { error: typeof callTabId === 'number' ? missingTabError(callTabId) : 'No active tab' };
   // No "Leave site?" prompt for our own navigation (fb#42): answered until the nav settled.
-  await quietLeave(tab.id);
+  await openGuard(tab.id, { answerPending: true });
   let landed;
   try {
     await chrome.tabs.update(tab.id, { url });
@@ -205,7 +205,7 @@ async function navigateTab({ url, waitMs, tabId: callTabId }) {
     // without this, a subsequent step in fast_batch lands while Chrome is mid-tear-down
     // of the old page, and our content script's window.__fastlink may be missing.
     landed = await settleLoaded(tab.id, waitMs, url);
-  } finally { endQuietLeave(tab.id); }
+  } finally { closeGuard(tab.id); }
   const hops = landed.redirected.length ? { redirected: landed.redirected } : {};
   // HEALTH-CHECK the page channel before returning. The pre-injected page.js can
   // be (a) not-yet-attached because the declarative injection races our return,
@@ -293,8 +293,8 @@ async function closeTab(args) {
   if (!target) return { error: 'No matching tab to close' };
   // No "Leave site?" prompt for our own close (fb#42): answered until the tab is really gone
   // (tabs.remove can resolve before the page's beforeunload runs).
-  await quietLeave(target.id);
-  try { await removeAndWait(target.id); } finally { endQuietLeave(target.id); }
+  await openGuard(target.id, { answerPending: true });
+  try { await removeAndWait(target.id); } finally { closeGuard(target.id); }
   return { closed: { id: target.id, url: target.url, title: target.title }, tabId: target.id };
 }
 

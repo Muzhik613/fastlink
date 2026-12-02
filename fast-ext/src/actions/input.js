@@ -13,6 +13,9 @@ const CDP_VERSION = '1.3';
 // state never changes between screenshot and click → coordinates stay accurate.
 // We attach once per tab and leave it; it auto-cleans on tab close / detach.
 const attached = new Set(); // tabIds we currently hold a debugger session on
+// Tabs whose session a coordinate / screenshot call relies on: they stay attached. A session
+// the "Leave site?" guard opened only for one action (transient) is detached again after it.
+const persistent = new Set();
 
 async function ensureAttached(tabId) {
   if (attached.has(tabId)) return;
@@ -48,7 +51,7 @@ export function onDebuggerAttach(fn) { attachHooks.push(fn); }
 // Drop our bookkeeping if Chrome detaches us (tab closed, devtools opened, etc.)
 try {
   chrome.debugger.onDetach.addListener((source) => {
-    if (source && source.tabId != null) attached.delete(source.tabId);
+    if (source && source.tabId != null) { attached.delete(source.tabId); persistent.delete(source.tabId); }
   });
 } catch {}
 
@@ -84,9 +87,12 @@ async function ensureAdvancedControl() {
 // Exported so other actions (screenshots) share ONE debugger session —
 // critical: a separate attach/detach per call toggles the "debugging Chrome"
 // banner, which shifts the viewport ~35-50px and makes coordinate clicks miss.
-export async function cdp(tabId, method, params) {
+// `transient`: the caller (leaveGuard.js) needs the session only for one action; it does not
+// make the session persistent, so releaseTransient() can detach it afterwards.
+export async function cdp(tabId, method, params, { transient = false } = {}) {
   await ensureAdvancedControl();
   await ensureAttached(tabId);
+  if (!transient) persistent.add(tabId);
   try {
     return await chrome.debugger.sendCommand({ tabId }, method, params || {});
   } catch (e) {
@@ -97,6 +103,14 @@ export async function cdp(tabId, method, params) {
     await ensureAttached(tabId);
     return chrome.debugger.sendCommand({ tabId }, method, params || {});
   }
+}
+
+// Detach a session only transient callers used (no coordinate / screenshot call relies on it),
+// so Chrome's "debugging this browser" bar shows no longer than the action that needed it.
+export async function releaseTransient(tabId) {
+  if (persistent.has(tabId) || !attached.has(tabId)) return;
+  attached.delete(tabId);
+  try { await chrome.debugger.detach({ tabId }); } catch { /* already gone */ }
 }
 
 // Click at a TOP-LEVEL viewport pixel via the CDP Input domain.
