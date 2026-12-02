@@ -11,6 +11,11 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-01 — extension 0.4.54: fast_update never waits behind a stuck tab
+- **What:** `fast_update` joins `UNQUEUED_ACTIONS` in `fast-ext/src/tabQueue.js`. It was queued on the target tab like a page action, so a tab marked stuck (a nav blocked by a "Leave site?" prompt) answered it `tab_stuck`, though it never touches the page and is the way to recover.
+- **Why:** installing 0.4.53 on Alex's Mac ('mac', WhatsApp tab stuck since 7:25): fast_update answered tab_stuck; worked around with an unused tabId. Boss HO-261201-193204-yhds.
+- **Verified:** new test in `test/tabQueue.test.js` (fails on 0.4.53's tabQueue.js, passes now); fast-ext 104/104.
+
 ## 2026-12-01 — extension 0.4.53: no "Leave site?" prompt on FastLink's own navigate / close
 - **What:** new `fast-ext/src/actions/leaveGuard.js`. Right before `fast_nav` (`navigateTab`) and `fast_close` (`closeTab`) it patches every frame of that tab (MAIN world, `allFrames`) so beforeunload cannot cancel: `BeforeUnloadEvent.prototype.preventDefault` / `returnValue` become no-ops and `onbeforeunload` is wrapped to drop its return value (also for a handler assigned later). Handlers still run (draft-saving pages keep saving). After `fast_nav` settles, `endQuietLeave` undoes it if the document survived (same-document `#hash` move), so the user's own later navigation prompts as before. The user's own navigations/closes are never touched. No debugger (its banner would show on the user's Chrome). Not covered: a click FastLink makes on a link/button that navigates (page-initiated), `wakeTab`'s reload (a discarded tab has no document).
 - **Why:** feedback #42 (repeat; mac-2: trumpaccount.com/login, Teams, Costco account), boss HO-261201-174828-fdiz.

@@ -180,3 +180,15 @@ test('fast_switch and fast_close never wait behind a stuck call on their tab (fe
   assert.deepEqual(await Promise.all([s, c]), [{ result: 'S' }, { result: 'C' }]);
   h.pending.get('a')({});
 });
+
+test('fast_update never waits behind a stuck tab (mac 12-01: it answered tab_stuck)', async () => {
+  const h = harness({ hardCapMs: 20 });
+  h.submit('a', 'fast_nav', { tabId: 1 });                  // never answers: tab 1 goes stuck
+  await new Promise((r) => setTimeout(r, 40));
+  const u = h.submit('u', 'fast_update', {});               // resolves to target tab 1
+  await tick(); await tick();
+  assert.ok(h.log.includes('start:u'));
+  h.pending.get('u')({ result: 'U' });
+  assert.deepEqual(await u, { result: 'U' });
+  h.pending.get('a')({});
+});
