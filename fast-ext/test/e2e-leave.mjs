@@ -1,9 +1,12 @@
 // Manual e2e (not in npm test): node fast-ext/test/e2e-leave.mjs <fast-ext dir> <chromium binary>
 // fb#42: a page with unsaved state asks for a "Leave site?" (beforeunload) prompt. FastLink's own
-// fast_nav / fast_close must never raise it; the user's own navigation still must (control), also
-// after a fast_nav that kept the document (#hash). Prompts are seen over CDP
-// (Page.javascriptDialogOpening, then accepted so nothing hangs). The page asks all three ways
-// (preventDefault, returnValue, onbeforeunload returning a string) plus from a same-origin iframe.
+// fast_nav / fast_close must get past it (FastLink answers "Leave" itself); the user's own
+// navigation must still be held by it (control), also right after a FastLink nav. This rig never
+// answers a prompt during a check: a FastLink move that lands proves FastLink answered it, a user
+// navigation still on the old page proves nobody did. Pages ask every way: preventDefault,
+// returnValue, onbeforeunload returning a string, a same-origin iframe, and (/wa, the WhatsApp Web
+// case that beat 0.4.53's page patch) a listener added late that calls a preventDefault saved from
+// Event.prototype.
 import { createRequire } from 'node:module';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
@@ -25,6 +28,9 @@ addEventListener('beforeunload', (e) => { e.preventDefault(); });
 addEventListener('beforeunload', (e) => { e.returnValue = 'unsaved'; });
 onbeforeunload = () => 'unsaved';
 </script>`}</body></html>`;
+const WA = `<!doctype html><html><body><h1>Chats</h1><input id=u aria-label=Message style="width:400px;height:60px">
+<script>const pd = Event.prototype.preventDefault;
+setTimeout(() => addEventListener('beforeunload', (e) => { pd.call(e); }), 300);</script></body></html>`;
 const INNER = `<!doctype html><html><body style="margin:0"><input id=i style="width:400px;height:200px">
 <script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'x'; });</script></body></html>`;
 
@@ -33,6 +39,7 @@ const srv = http.createServer((req, res) => {
   if (req.url.startsWith('/inner')) return res.end(INNER);
   if (req.url.startsWith('/frame')) return res.end(FORM('frame'));
   if (req.url.startsWith('/form')) return res.end(FORM('page'));
+  if (req.url.startsWith('/wa')) return res.end(WA);
   res.end('<!doctype html><p>elsewhere</p>');
 });
 const wss = new WebSocketServer({ noServer: true });
@@ -96,10 +103,7 @@ try {
     const m = JSON.parse(e.data);
     if (m.id) { cpend.get(m.id)?.(m); cpend.delete(m.id); return; }
     if (m.method === 'Target.attachedToTarget') onAttached(m.params);
-    if (m.method === 'Page.javascriptDialogOpening') {
-      dialogs.push(m.params.type);
-      send('Page.handleJavaScriptDialog', { accept: true }, m.sessionId);   // "Leave": nothing hangs
-    }
+    if (m.method === 'Page.javascriptDialogOpening') dialogs.push({ type: m.params.type, sessionId: m.sessionId });
   });
   await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
   await send('Target.setDiscoverTargets', { discover: true });
@@ -127,57 +131,81 @@ try {
     await sleep(200);
     return { tabId, s };
   }
-  const userNav = async (s, url) => { await ev(`location.href = ${JSON.stringify(url)}`, s); await sleep(1200); };
+  // the user's own navigation: fired, not awaited (it blocks while a prompt is up)
+  const userNav = async (s, url) => { send('Runtime.evaluate', { expression: `location.href = ${JSON.stringify(url)}` }, s); await sleep(1500); };
   const tabUrl = async (tabId) => (await call('fast_list', {})).result.find((t) => t.id === tabId)?.url;
+  const prompted = () => dialogs.some((d) => d.type === 'beforeunload');
+  // after a check: answer whatever is still up so the next case starts clean
+  const clear = async () => { for (const d of dialogs.splice(0)) await send('Page.handleJavaScriptDialog', { accept: true }, d.sessionId); await sleep(300); };
+  const U = (p) => `http://127.0.0.1:${PORT}${p}`;
 
-  // 0. control: the user's own navigation DOES prompt (proves the rig sees prompts)
+  // 0. control: the user's own navigation is held by the prompt (and the rig sees it)
   {
-    const { s } = await open('/form?c');
-    dialogs.length = 0;
-    await userNav(s, `http://127.0.0.1:${PORT}/away`);
-    check('control: user navigation prompts', dialogs.includes('beforeunload'), JSON.stringify(dialogs));
+    const { tabId, s } = await open('/form?c');
+    await userNav(s, U('/away0'));
+    check('control: user navigation held by the prompt', prompted() && /form\?c/.test(await tabUrl(tabId)), JSON.stringify([dialogs.map((d) => d.type), await tabUrl(tabId)]));
+    await clear();
   }
-  // 1. fast_nav away from a page asking all three ways: no prompt, lands
+  // 1. fast_nav away from a page asking every way: lands (FastLink answered)
   {
-    const { tabId } = await open('/form?n');
-    dialogs.length = 0;
-    const r = await call('fast_nav', { tabId, url: `http://127.0.0.1:${PORT}/away1` });
-    check('fast_nav: no prompt', dialogs.length === 0, JSON.stringify(dialogs));
-    check('fast_nav: landed', /away1/.test(r.result?.url || ''), JSON.stringify(r));
+    const { tabId, s } = await open('/form?n');
+    const r = await call('fast_nav', { tabId, url: U('/away1'), waitMs: 6000 });
+    check('fast_nav: lands past the prompt', /away1/.test(r.result?.url || ''), JSON.stringify(r).slice(0, 300));
+    await clear();
+    // right after: the user's own navigation on the next page is held again (FastLink stopped answering)
+    await call('fast_nav', { tabId, url: U('/form?n2'), waitMs: 6000 });
+    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: 100, y: 100, button: 'left', clickCount: 1 }, s);
+    await clear();
+    const s2 = sessions.get((await send('Target.getTargets')).result.targetInfos.find((x) => x.type === 'page' && x.url.includes('/form?n2'))?.targetId) || s;
+    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: 100, y: 100, button: 'left', clickCount: 1 }, s2);
+    await userNav(s2, U('/away1b'));
+    check('after fast_nav: user navigation held again', prompted() && /form\?n2/.test(await tabUrl(tabId)), JSON.stringify([dialogs.map((d) => d.type), await tabUrl(tabId)]));
+    await clear();
   }
-  // 2. fast_nav to a #hash (same document): the page keeps its prompt for the user's later nav
+  // 2. WhatsApp-style page (late listener, saved Event.prototype.preventDefault)
   {
-    const { tabId, s } = await open('/form?h');
-    dialogs.length = 0;
-    await call('fast_nav', { tabId, url: `http://127.0.0.1:${PORT}/form?h#sec` });
-    check('fast_nav #hash: no prompt', dialogs.length === 0, JSON.stringify(dialogs));
-    const st = await ev('!!window.__fastlinkLeave', s);
-    check('fast_nav #hash: guard removed from the page', st.result?.result?.value === false, JSON.stringify(st));
-    await userNav(s, `http://127.0.0.1:${PORT}/away2`);
-    check('fast_nav #hash: user navigation still prompts after', dialogs.includes('beforeunload'), JSON.stringify(dialogs));
+    const { tabId, s } = await open('/wa?c');
+    await sleep(400);
+    await userNav(s, U('/away2c'));
+    check('control (/wa): user navigation held', prompted() && /wa\?c/.test(await tabUrl(tabId)), JSON.stringify([dialogs.map((d) => d.type), await tabUrl(tabId)]));
+    await clear();
   }
-  // 3. only an iframe asks (Chromium raises a subframe's prompt only for a same-origin frame)
   {
-    const { s } = await open('/frame?c', 100, 220);
-    dialogs.length = 0;
-    await userNav(s, `http://127.0.0.1:${PORT}/away4`);
-    check('control (iframe asks): user navigation prompts', dialogs.includes('beforeunload'), JSON.stringify(dialogs));
+    const { tabId } = await open('/wa');
+    await sleep(400);
+    const r = await call('fast_nav', { tabId, url: U('/away2'), waitMs: 6000 });
+    check('fast_nav (/wa): lands past the prompt', /away2/.test(r.result?.url || ''), JSON.stringify(r).slice(0, 300));
+    await clear();
   }
+  // 3. only a same-origin iframe asks (Chromium never raises a cross-origin subframe's prompt)
   {
     const { tabId } = await open('/frame', 100, 220);
-    dialogs.length = 0;
-    const r = await call('fast_nav', { tabId, url: `http://127.0.0.1:${PORT}/away3` });
-    check('fast_nav (iframe asks): no prompt', dialogs.length === 0, JSON.stringify(dialogs));
-    check('fast_nav (iframe asks): landed', /away3/.test(r.result?.url || ''), JSON.stringify(r));
+    const r = await call('fast_nav', { tabId, url: U('/away3'), waitMs: 6000 });
+    check('fast_nav (iframe asks): lands past the prompt', /away3/.test(r.result?.url || ''), JSON.stringify(r).slice(0, 300));
+    await clear();
   }
-  // 4. fast_close: no prompt, tab gone
+  // 4. fast_close: the tab is gone
   {
     const { tabId } = await open('/form?x');
-    dialogs.length = 0;
-    await call('fast_close', { tabId });
+    const r = await call('fast_close', { tabId });
     await sleep(800);
-    check('fast_close: no prompt', dialogs.length === 0, JSON.stringify(dialogs));
-    check('fast_close: tab gone', (await tabUrl(tabId)) === undefined);
+    check('fast_close: tab gone', (await tabUrl(tabId)) === undefined, JSON.stringify(r).slice(0, 300));
+    await clear();
+  }
+  // 5. a prompt already up on a tab FastLink drives (the user's own nav, left unanswered), then
+  // fast_nav on it: FastLink answers it and moves on. (A prompt that was up before FastLink ever
+  // attached to the tab is invisible to its debugger session and still holds the tab.)
+  {
+    const { tabId } = await open('/form?p');
+    await call('fast_nav', { tabId, url: U('/form?p2'), waitMs: 6000 });
+    await clear();
+    const s2 = sessions.get((await send('Target.getTargets')).result.targetInfos.find((x) => x.type === 'page' && x.url.includes('/form?p2'))?.targetId);
+    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: 100, y: 100, button: 'left', clickCount: 1 }, s2);
+    await userNav(s2, U('/away5u'));
+    const held = prompted() && /form\?p2/.test(await tabUrl(tabId));
+    const r = await call('fast_nav', { tabId, url: U('/away5'), waitMs: 6000 });
+    check('prompt already up (user nav held), then fast_nav lands', held && /away5/.test(r.result?.url || ''), JSON.stringify([held, r]).slice(0, 300));
+    await clear();
   }
 } catch (e) {
   check('run', false, e.stack);

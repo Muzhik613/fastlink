@@ -196,13 +196,16 @@ async function probeUntilLive(tabId, tries = 3, gapMs = 150) {
 async function navigateTab({ url, waitMs, tabId: callTabId }) {
   const tab = await getTargetTab(callTabId);
   if (!tab) return { error: typeof callTabId === 'number' ? missingTabError(callTabId) : 'No active tab' };
-  await quietLeave(tab.id);   // no "Leave site?" prompt for our own navigation (fb#42)
-  await chrome.tabs.update(tab.id, { url });
-  // Wait for the navigation to actually finish (and any redirect hop after it) —
-  // without this, a subsequent step in fast_batch lands while Chrome is mid-tear-down
-  // of the old page, and our content script's window.__fastlink may be missing.
-  const landed = await settleLoaded(tab.id, waitMs, url);
-  await endQuietLeave(tab.id);   // same-document move (#hash): the page stayed, give it its prompt back
+  // No "Leave site?" prompt for our own navigation (fb#42): answered until the nav settled.
+  await quietLeave(tab.id);
+  let landed;
+  try {
+    await chrome.tabs.update(tab.id, { url });
+    // Wait for the navigation to actually finish (and any redirect hop after it) —
+    // without this, a subsequent step in fast_batch lands while Chrome is mid-tear-down
+    // of the old page, and our content script's window.__fastlink may be missing.
+    landed = await settleLoaded(tab.id, waitMs, url);
+  } finally { endQuietLeave(tab.id); }
   const hops = landed.redirected.length ? { redirected: landed.redirected } : {};
   // HEALTH-CHECK the page channel before returning. The pre-injected page.js can
   // be (a) not-yet-attached because the declarative injection races our return,
@@ -274,11 +277,24 @@ async function findTab({ tabId, match }) {
   return null;
 }
 
+const CLOSE_WAIT_MS = 5000;
+function removeAndWait(tabId) {
+  const gone = new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); chrome.tabs.onRemoved.removeListener(onRemoved); resolve(); };
+    const onRemoved = (id) => { if (id === tabId) done(); };
+    const timer = setTimeout(done, CLOSE_WAIT_MS);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+  });
+  return chrome.tabs.remove(tabId).then(() => gone);
+}
+
 async function closeTab(args) {
   const target = await findTab(args);
   if (!target) return { error: 'No matching tab to close' };
-  await quietLeave(target.id);   // no "Leave site?" prompt for our own close (fb#42)
-  await chrome.tabs.remove(target.id);
+  // No "Leave site?" prompt for our own close (fb#42): answered until the tab is really gone
+  // (tabs.remove can resolve before the page's beforeunload runs).
+  await quietLeave(target.id);
+  try { await removeAndWait(target.id); } finally { endQuietLeave(target.id); }
   return { closed: { id: target.id, url: target.url, title: target.title }, tabId: target.id };
 }
 
