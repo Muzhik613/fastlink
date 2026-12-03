@@ -108,11 +108,11 @@ const BROWSER_TOOLS = [
   },
   {
     name: 'fast_fetch',
-    description: 'Service tokens only: fetch(url) from inside an open tab on the same site, with the page\'s own cookies. Returns {status, body} (body cut at 2 MB). Only origins and methods allowed for the token.',
+    description: 'Service tokens only: fetch(url) from inside an open tab, with the page\'s own cookies: a tab on the URL\'s own site, or on a page site the token allows for that URL. Returns {status, body} (body cut at 2 MB). Only origins and methods allowed for the token.',
     inputSchema: {
       type: 'object',
       properties: {
-        url: { type: 'string', description: 'Absolute https URL on the tab\'s own origin.' },
+        url: { type: 'string', description: 'Absolute https URL: on the tab\'s own origin, or an origin the token allows from that tab\'s site.' },
         method: { type: 'string', enum: ['GET', 'POST', 'DELETE', 'HEAD'], description: 'Default GET.' },
         headers: { type: 'object', description: 'Extra request headers (strings).' },
         body: { type: 'string', description: 'Request body for POST or DELETE (up to 64 KB).' },

@@ -1,6 +1,8 @@
 // fast_fetch (service tokens only; the relay checks the token's allowed origins and builds the
 // request): ONE fixed fetch() in the tab's own page context, with that site's own cookies.
-// Same origin as the tab only. No other code runs; nothing here takes code.
+// The tab must be on one of the relay's pageOrigins (default: the URL's own origin); a
+// cross-origin call sends the page's credentials like the page's own fetch would.
+// No other code runs; nothing here takes code.
 // Not in the Web Store zip: scripts/package.sh replaces this file with a stub.
 import { getInjectableTab } from '../util.js';
 
@@ -30,13 +32,14 @@ async function pageFetch(url, method, headers, body, max) {
   } finally { clearTimeout(t); }
 }
 
-export async function fetchInPage({ tabId, url, method = 'GET', headers = {}, body } = {}) {
+export async function fetchInPage({ tabId, url, method = 'GET', headers = {}, body, pageOrigins } = {}) {
   if (typeof tabId !== 'number') return { error: 'fast_fetch: tabId is required' };
   const got = await getInjectableTab(tabId);
   if (got.error) return got;
   let want, have;
   try { want = new URL(url); have = new URL(got.tab.url); } catch { return { error: 'fast_fetch: bad url' }; }
-  if (want.origin !== have.origin) return { error: `fast_fetch: the tab is on ${have.origin}, not ${want.origin}; nothing was sent` };
+  const pages = Array.isArray(pageOrigins) && pageOrigins.length ? pageOrigins : [want.origin];
+  if (!pages.includes(have.origin)) return { error: `fast_fetch: the tab is on ${have.origin}, not ${pages.join(' or ')}; nothing was sent` };
   const [{ result }] = await chrome.scripting.executeScript({
     target: { tabId: got.tab.id, frameIds: [0] }, world: 'MAIN', func: pageFetch,
     args: [want.href, method, headers, body === undefined ? null : body, BODY_MAX],

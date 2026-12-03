@@ -78,9 +78,30 @@ test('fast_fetch sends exactly the checked request, pinned to the origin, and re
   for (let i = 0; i < 200 && !s.office.lastCall(); i++) await tick();
   const c = s.office.lastCall();
   assert.equal(c.action, 'fast_fetch');
-  assert.deepEqual(c.args, { tabId: 5, url: 'https://www.jewelosco.com/api/search?q=milk', method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"q":"milk"}', expectOrigin: 'https://www.jewelosco.com' });
+  assert.deepEqual(c.args, { tabId: 5, url: 'https://www.jewelosco.com/api/search?q=milk', method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"q":"milk"}', pageOrigins: ['https://www.jewelosco.com'] });
   await reply(r, s.office, c.id, { result: { status: 200, body: '{"items":[]}' } });
   assert.deepEqual((await p).data, { status: 200, body: '{"items":[]}' });
+});
+
+test('fast_fetch cross-origin only where a rule names the page origin (pages)', async () => {
+  const { r, s } = await three();
+  const H = { ...SCOPE, 'X-Fastlink-Fetch-Origins': JSON.stringify([
+    { origin: 'https://www.target.com', browsers: { office: ['GET', 'POST'] } },
+    { origin: 'https://carts.target.com', browsers: { office: ['GET', 'POST', 'DELETE'] }, pages: ['https://www.target.com'] },
+  ]) };
+  const p = mcpCall(r, 'fast_fetch', { browser: 'office', tabId: 5, url: 'https://carts.target.com/web_checkouts/v1/cart_items', method: 'POST', body: '{}' }, H);
+  for (let i = 0; i < 200 && !s.office.lastCall(); i++) await tick();
+  assert.deepEqual(s.office.lastCall().args.pageOrigins, ['https://www.target.com']);
+  await reply(r, s.office, s.office.lastCall().id, { result: { status: 201 } });
+  await p;
+  // no pages on www.target.com's rule: same origin only
+  const g = mcpCall(r, 'fast_fetch', { browser: 'office', tabId: 5, url: 'https://www.target.com/a' }, H);
+  for (let i = 0; i < 200 && s.office.lastCall().args.url !== 'https://www.target.com/a'; i++) await tick();
+  assert.deepEqual(s.office.lastCall().args.pageOrigins, ['https://www.target.com']);
+  await reply(r, s.office, s.office.lastCall().id, { result: { status: 200 } });
+  await g;
+  // a target origin with no rule stays refused, pages or not
+  assert.match((await mcpCall(r, 'fast_fetch', { browser: 'office', tabId: 5, url: 'https://api.target.com/x' }, H)).data.error, /not allowed for this token/);
 });
 
 test('fast_fetch per-browser methods: POST on office, GET only on winytx', async () => {

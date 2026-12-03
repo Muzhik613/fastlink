@@ -388,8 +388,12 @@ function fetchScope(trace) {
   try {
     const a = JSON.parse(h);
     if (!Array.isArray(a) || !a.length) return null;
-    // "https://site" = every browser and method; {origin, browsers:{name:[METHODS]}} = only those
-    return a.map((r) => (typeof r === 'string' ? { origin: r } : { origin: String(r?.origin || ''), browsers: r?.browsers || null }));
+    // "https://site" = every browser and method; {origin, browsers:{name:[METHODS]}} = only those.
+    // pages: [page origins] a fetch to `origin` may run from (credentials included); default: origin itself.
+    return a.map((r) => (typeof r === 'string' ? { origin: r } : {
+      origin: String(r?.origin || ''), browsers: r?.browsers || null,
+      ...(Array.isArray(r?.pages) && r.pages.length ? { pages: r.pages.map(String) } : {}),
+    }));
   } catch { return null; }
 }
 const FETCH_METHODS = new Set(['GET', 'POST', 'DELETE', 'HEAD']);
@@ -421,7 +425,10 @@ function checkFetch(args, rules, browser) {
   const body = args.body == null ? undefined : String(args.body);
   if (body && body.length > FETCH_BODY_MAX) return { error: `fast_fetch: body is over ${FETCH_BODY_MAX} characters.` };
   if (body && !BODY_METHODS.has(method)) return { error: 'fast_fetch: a body needs method POST or DELETE.' };
-  return { args: { tabId: args.tabId, url: u.href, method, headers, ...(body !== undefined ? { body } : {}), expectOrigin: u.origin } };
+  // The tab must be on one of these when the fetch runs (the extension checks): the target origin
+  // itself unless the rule names other page origins (e.g. www.target.com -> carts.target.com).
+  const pageOrigins = rule.pages || [u.origin];
+  return { args: { tabId: args.tabId, url: u.href, method, headers, ...(body !== undefined ? { body } : {}), pageOrigins } };
 }
 
 // fast_upload: the files a call carries, checked before anything is sent to the browser.
@@ -554,7 +561,7 @@ async function dispatchTool(params, relay, trace) {
     }
   }
 
-  // Page fetch for service tokens: a fixed fetch() inside the tab, same origin, allowed origins only.
+  // Page fetch for service tokens: a fixed fetch() inside the tab, allowed origins only, from the rule's page origins.
   if (name === 'fast_fetch') {
     const origins = fetchScope(trace);
     if (!origins) return textResult({ error: 'fast_fetch is only for service tokens with allowed fetch origins.' });
