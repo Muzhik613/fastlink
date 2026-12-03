@@ -1,5 +1,5 @@
 import { getInjectableTab, executeMasked } from '../util.js';
-import { frameTree } from './frames.js';
+import { frameTree, frameTargets } from './frames.js';
 import '../cardMask.js';
 
 const CDP_VERSION = '1.3';
@@ -152,7 +152,11 @@ export async function clickXY({ x, y, button, clickCount, tabId: callTabId }) {
   // vocabulary as fast_type's guard. Best-effort: a navigating click tears the
   // frame down mid-probe, and that is simply no focus report.
   try {
-    const f = await probeFocus(tabId);
+    let f = await probeFocus(tabId);
+    // The click left focus off the field it hit (fb#43, Amazon's customization dialog: focus
+    // stayed on the dialog's Close button while the field sat in a same-origin iframe): move
+    // it there, as a real mousedown on a field does.
+    if (btn === 'left' && (!f.editable || f.underPointer === false) && (await focusAtPointIn(tabId, x, y))?.focused) f = await probeFocus(tabId);
     out.focused = { tag: f.tag, editable: !!f.editable };
     if (f.type) out.focused.type = f.type;
     if (f.label) out.focused.label = f.label;
@@ -166,6 +170,45 @@ export async function clickXY({ x, y, button, clickCount, tabId: callTabId }) {
     }
   } catch {}
   return out;
+}
+
+// Runs in ONE frame (chrome.scripting, ISOLATED world): gives the text field at (x, y) —
+// frame-local CSS px — focus, as a real mousedown on it does (through open shadow roots; a
+// <label> gives its control). { iframe:true } when the point is on an iframe: the caller
+// goes one frame down. Self-contained (chrome.scripting serializes it).
+function focusAtPoint(x, y) {
+  const deep = (root, get) => { let el = get(root); for (let d = 0; d < 20 && el && el.shadowRoot; d++) { const inner = get(el.shadowRoot); if (!inner || inner === el) break; el = inner; } return el; };
+  const el = deep(document, (r) => r.elementFromPoint(x, y));
+  if (!el) return { field: false };
+  if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') return { iframe: true };
+  let f = el.closest && el.closest('input,textarea,[contenteditable]:not([contenteditable=false])');
+  const lab = el.closest && el.closest('label');
+  if (!f && lab && lab.control) f = lab.control;
+  if (!f || f.disabled || f.readOnly || (f.tagName === 'INPUT' && /^(checkbox|radio|button|submit|reset|file|image|range|color|hidden)$/i.test(f.type || ''))) return { field: false };
+  const active = () => deep(document, (r) => r.activeElement);
+  if (active() === f) return { field: true, focused: true };
+  try { f.focus({ preventScroll: true }); } catch {}
+  const on = active() === f;
+  // a window without focus moves activeElement but fires no focus events: send them
+  if (on && !document.hasFocus()) {
+    try { f.dispatchEvent(new FocusEvent('focus', { relatedTarget: null })); f.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true })); } catch {}
+  }
+  return { field: true, focused: on };
+}
+// focusAtPoint from the top document down the frames under (x, y) (top-page CSS px), one
+// frame per level. Null when no field could be reached there.
+async function focusAtPointIn(tabId, x, y) {
+  let frameId = 0, lx = x, ly = y, targets = null;
+  for (let depth = 0; depth < 4; depth++) {
+    let v = null;
+    try { [{ result: v }] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, world: 'ISOLATED', func: focusAtPoint, args: [lx, ly] }); } catch { return null; }
+    if (!v || !v.iframe) return v;
+    if (!targets) targets = (await frameTargets({ tabId })).targets;
+    const under = targets.filter((t) => t.parent === frameId && x >= t.box.x && x < t.box.x + t.box.w && y >= t.box.y && y < t.box.y + t.box.h);
+    if (under.length !== 1) return null;
+    frameId = under[0].frameId; lx = x - under[0].ox; ly = y - under[0].oy;
+  }
+  return null;
 }
 
 // Runs in ONE frame (chrome.scripting, ISOLATED world) and describes that

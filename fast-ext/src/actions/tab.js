@@ -1,4 +1,4 @@
-import { getActiveTab, missingTabError } from '../util.js';
+import { getActiveTab, missingTabError, reinjectPageScript } from '../util.js';
 import { setTargetTab, clearTargetTab, resolveTargetTab } from './targetTab.js';
 import { trailOf } from './trail.js';
 import { listSheets } from './sheet.js';
@@ -24,10 +24,6 @@ export async function getTargetTabId(tabId) {
   return (await getTargetTab(tabId))?.id;
 }
 
-// Fallback re-injection list for when the pre-injected page.js went stale or
-// missing (the extension was reloaded after the tab opened). ONLY page.js —
-// it is the one file DOM tools need (window.__fastlink).
-const MAIN_WORLD_FILES = ['src/cardMask.js', 'src/actions/page.js'];
 
 export async function handleTabAction(action, args = {}) {
   if (action === 'fast_tab')    return openTab(args);
@@ -215,12 +211,7 @@ async function navigateTab({ url, waitMs, tabId: callTabId }) {
   // in the same MAIN world as the manifest and re-probe ONCE to fix (b).
   let contentScript = (await probeUntilLive(tab.id)) ? 'fresh' : 'stale';
   if (contentScript === 'stale') {
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId: tab.id }, world: 'MAIN', files: MAIN_WORLD_FILES,
-      });
-      if (await probeContentScript(tab.id)) contentScript = 'reinjected';
-    } catch {}
+    if (await reinjectPageScript(tab.id) && await probeContentScript(tab.id)) contentScript = 'reinjected';
   }
   // Still not live (restricted chrome:// URL, crashed renderer, or inject
   // blocked) → surface 'stale' WITH a clear, machine-readable hint so the caller

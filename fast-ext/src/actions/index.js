@@ -14,7 +14,7 @@ import '../cardMask.js';
 import { sheetAction } from './sheet.js';
 import { waitForNetworkIdle, pendingNow } from './waitIdle.js';
 import { frameRead, waitTextAnyFrame, snapshotWithFrames, actWithFrames, inNamedFrame, withFrameHitSnapshot, framesAppeared, withSelectorFrameHint, capRead, READ_MAX, READ_MAX_FULL } from './frames.js';
-import { isInjectableUrl, missingTabError, wakeTab, explainHostRefused, executeMasked } from '../util.js';
+import { isInjectableUrl, missingTabError, wakeTab, explainHostRefused, executeMasked, reinjectPageScript } from '../util.js';
 import { gateCall } from '../paymentGate.js';
 import { checkExpectedSite } from '../siteGuard.js';
 const CM = globalThis.__fastlinkCardMask;   // the one card-masking rule (src/cardMask.js)
@@ -369,16 +369,13 @@ function pageBridge(action, argsJson) {
   // `masksCards`: page.js from before card masking (a tab opened before the update) counts
   // as missing, so it is re-injected or refused, never run.
   if (!window.__fastlink || !window.__fastlink.run || !window.__fastlink.masksCards) {
-    return { __fastlinkMissing: true };
+    // which part is missing: page.js itself, or (page.js there) the card mask in this world
+    return { __fastlinkMissing: true, attached: !!(window.__fastlink && window.__fastlink.run), mask: !!globalThis.__fastlinkCardMask };
   }
   let args = {}; try { args = JSON.parse(argsJson) || {}; } catch {}
   return Promise.resolve(window.__fastlink.run(action, args)).then((r) => (r === undefined ? null : JSON.stringify(r)));
 }
 
-// Fallback re-injection list for when the pre-injected page.js went stale or
-// missing (the extension was reloaded after the tab opened). ONLY page.js —
-// it is the one file DOM tools need (window.__fastlink).
-const MAIN_WORLD_FILES = ['src/cardMask.js', 'src/actions/page.js'];
 
 // Run the page bridge in the target tab's MAIN world. Returns the bridge's
 // value, OR a {__injectError} sentinel when executeScript itself throws (tab
@@ -419,18 +416,6 @@ async function runBridge(tabId, action, args, frameId = 0) {
   }
 }
 
-// Re-inject the manifest's MAIN-world content script (page.js) by file — the
-// same fallback navigateTab uses. Returns true if the inject call succeeded;
-// the caller re-runs the bridge to confirm window.__fastlink.run is now live.
-async function reinjectPageScript(tabId, frameId = 0) {
-  try {
-    // the same MAIN world the manifest runs page.js in, in the top document or a frame
-    await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, world: 'MAIN', files: MAIN_WORLD_FILES });
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 // What the page last did, for when the bridge comes back empty. Tiny and its own call:
 // it must survive the frame that just died (a fresh frame answers with nothing recorded).
@@ -470,6 +455,12 @@ async function injectPageAction(action, args, frameId = 0) {
     // Still not attached (restricted URL, crashed renderer, inject blocked) →
     // return a DISTINCT, machine-readable error instead of a silent empty
     // result, so the assistant/the relay can tell the user to reload the tab.
+    if (ok && result && result.__fastlinkMissing && result.attached && !result.mask) {
+      return {
+        error: 'card_mask_not_loaded',
+        hint: 'FastLink\'s card mask would not load in this page (or frame), and FastLink never reads fields without it, so nothing was done. Reload the tab and retry; if it persists, send fast_feedback with the page URL.',
+      };
+    }
     if (!ok || (result && result.__fastlinkMissing)) {
       return {
         error: 'content_script_not_live',

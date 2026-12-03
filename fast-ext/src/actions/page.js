@@ -20,7 +20,11 @@
 // The ONE masking rule for card / password fields and card numbers (src/cardMask.js,
 // loaded into this world just before this file). Every value this file reports goes
 // through it: CM.maskValue(el, v) for a field's value, never the raw text.
-const CM = globalThis.__fastlinkCardMask;
+// Read when this file loads and again before every call (masksCards below): when the mask
+// did not load with this copy (fb#43, a frame on Amazon's customization form: page.js ran
+// there without it), the bridge re-injects cardMask.js alone and this copy picks it up.
+// No call runs without it.
+let CM = globalThis.__fastlinkCardMask;
 
 // The payment gate's verdict for this call (paymentGate.js, set by the service worker only: a caller's __gate is
 // dropped there). Set: this tab is an unapproved checkout, so a card field, a payment frame's field or a pay
@@ -1828,6 +1832,7 @@ const elById = (id) => INDEX.byId.get(id);
 
 async function runPageAction(action, args) {
  GATE = args && args.__gate && args.__gate.block === true ? args.__gate : null;
+ WROTE = null;
  try {
   initIndex();
   // Re-arm the observer (after idle-suspend / build it lazily on first call)
@@ -4711,6 +4716,7 @@ async function runPageAction(action, args) {
 
     // Fill everything that resolved (scrolling offscreen targets into view).
     const written = new Map();   // spec → { el, r }
+    WROTE = [];
     for (const [sp, it] of res.found) {
       const el = elAt(it);
       revealIfOffscreen(it, el);
@@ -4726,10 +4732,17 @@ async function runPageAction(action, args) {
       let ac = null;
       if (el && isAutocomplete(el)) { typedKeys(el, sp.value); acRecord(el, sp.value); ac = await awaitSuggestions(el); }
       written.set(sp, { el, r, ac });
+      WROTE.push(sp.match);
     }
     // Verified state: each field's LIVE value after the page settled, compared
     // with what was written (native select: the selected option's text/value).
+    // Never throws: a field that was written is reported as written even when its read-back fails.
     const verifyOne = (sp, el, r) => {
+      try { return verifyRead(sp, el, r); } catch (e) {
+        return { verified: false, value: '', reason: `written, but reading it back threw (${String((e && e.message) || e).slice(0, 160)}) — the value was put in; read the page (fast_snapshot) before reporting it as set, and do not fill it again` };
+      }
+    };
+    const verifyRead = (sp, el, r) => {
       if (r.kind === 'checkbox' || r.kind === 'radio') {
         const on = !!el.checked;
         const head = { verified: on === r.valueSet, value: on ? 'checked' : 'unchecked', checked: on };
@@ -4794,9 +4807,19 @@ async function runPageAction(action, args) {
 
   return { error: `Unknown action: ${action}` };
  } catch (e) {
-  return { error: 'page action threw: ' + (e?.stack || e?.message || String(e)).slice(0, 600) };
+  const out = { error: 'page action threw: ' + (e?.stack || e?.message || String(e)).slice(0, 600) };
+  // A fill that threw AFTER writing: the fields it wrote hold their values now. Say so —
+  // "nothing done" here makes the caller fill them again (fb#43).
+  if (WROTE && WROTE.length) {
+    out.wrote = WROTE.slice();
+    out.error = `${action}: wrote ${WROTE.map((k) => JSON.stringify(k)).join(', ')}, then threw before reading them back: ${out.error.slice(19)}`;
+    out.hint = 'those fields WERE written — do not fill them again; read the page (fast_snapshot) to confirm their values';
+  }
+  return out;
  }
 }
+// Keys of the fields the current fast_fill has written so far (read by runPageAction's catch).
+let WROTE = null;
 
 // ── Short, actionable misses ─────────────────────────────────────────────────
 // Owner direction: let the model fail and recover fast. A miss from fast_click /
@@ -5076,6 +5099,11 @@ if (typeof window !== 'undefined') {
       return { error: `${action}: the page threw — ${message}`, threw: true };
     } finally { PHASES = null; }
   };
-  window.__fastlink.masksCards = true;   // this copy masks card fields (cardMask.js); the bridge refuses one that does not
+  // This copy masks card fields (cardMask.js): true only once the mask is loaded in this world.
+  // The bridge refuses a copy that does not, and re-injects cardMask.js (the getter picks it up).
+  Object.defineProperty(window.__fastlink, 'masksCards', { configurable: true, enumerable: true, get: () => {
+    if (!CM) CM = globalThis.__fastlinkCardMask;
+    return !!(CM && typeof CM.maskValue === 'function');
+  } });
   window.__fastlink.cancelWaits = () => { const n = ACTIVE_WAITS.size; for (const c of [...ACTIVE_WAITS]) c(); return n; };
 }

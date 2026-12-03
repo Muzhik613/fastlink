@@ -203,5 +203,8 @@
   });
   try {
     Object.defineProperty(globalThis, '__fastlinkCardMask', { value: api, writable: false, configurable: false, enumerable: false });
-  } catch { /* already defined by an earlier copy */ }
+  } catch {}
+  // Refused without an earlier copy there (a page's own scripts can patch defineProperty before
+  // a re-injection runs this): a plain property, so the mask still loads (fb#43).
+  if (!globalThis.__fastlinkCardMask) { try { globalThis.__fastlinkCardMask = api; } catch {} }
 })();

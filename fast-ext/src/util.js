@@ -85,6 +85,23 @@ export async function getInjectableTab(tabId) {
   return { tab };
 }
 
+// Re-inject the manifest's MAIN-world content scripts (cardMask.js, then page.js) into a
+// tab's top document or one frame, for when they went stale or missing (the extension was
+// reloaded after the tab opened, or a frame the manifest does not inject into). Returns
+// true if the inject went in; the caller re-runs its probe/bridge to confirm page.js is live.
+// One file per call: a page.js already in the world (one that ran without the mask, fb#43)
+// refuses a second copy ("already declared"), and that must not stop the mask from loading,
+// which that copy then picks up on its next call.
+const PAGE_FILE = 'src/actions/page.js';
+export async function reinjectPageScript(tabId, frameId = 0) {
+  const target = { tabId, frameIds: [frameId] };
+  try {
+    await chrome.scripting.executeScript({ target, world: 'MAIN', files: [CARD_MASK_FILE] });
+  } catch { return false; }
+  try { await chrome.scripting.executeScript({ target, world: 'MAIN', files: [PAGE_FILE] }); } catch {}
+  return true;
+}
+
 // The card-mask file (src/cardMask.js): every reader that reports field values or page
 // text from an injected function has it loaded in the same world first (executeMasked).
 export const CARD_MASK_FILE = 'src/cardMask.js';
