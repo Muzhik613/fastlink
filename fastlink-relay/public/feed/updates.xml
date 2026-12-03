@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>
   <app appid='ockcjadbkdfgfllidpcoamcepahfmlpf'>
-    <updatecheck codebase='https://relay.ytx.app/feed/fastlink-0.4.56.crx' version='0.4.56' />
+    <updatecheck codebase='https://relay.ytx.app/feed/fastlink-0.4.57.crx' version='0.4.57' />
   </app>
 </gupdate>
