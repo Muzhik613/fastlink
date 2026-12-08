@@ -497,7 +497,7 @@ export async function frameTargets(ctx, { topKids } = {}) {
         const child = byKid.get(f);
         if (!child) { unmapped.push({ parent: p.frameId, src: f.src }); continue; }
         const t = {
-          frameId: child.id, origin: f.origin, url: child.url, src: f.src, parent: p.frameId,
+          frameId: child.id, origin: (originOf(child.url) !== 'null' && originOf(child.url)) || f.origin, url: child.url, src: f.src, parent: p.frameId,
           box: { x: Math.round(f.x + p.ox), y: Math.round(f.y + p.oy), w: f.w, h: f.h },
           ox: p.ox + f.cx, oy: p.oy + f.cy,
         };

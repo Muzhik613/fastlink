@@ -4757,9 +4757,14 @@ async function runPageAction(action, args) {
         return { verified: false, value: '', reason: 'unreadable: the field is no longer in the page after the write (replaced or removed by a re-render), so its value cannot be read back — nothing confirms the value landed; read the page (fast_snapshot/fast_text) before reporting it as set' };
       }
       const expected = r.kind === 'native-select' ? String(r.valueSet) : String(sp.value);
-      const holds = r.kind === 'native-select' ? live.toLowerCase() === expected.toLowerCase()
+      // an input mask that only added spaces / dashes still holds the value
+      // (fb#44: a card number field shows "4111 1111 1111 1111", read back masked)
+      const bare = (s) => String(s).replace(/[\s-]+/g, '');
+      const exact = r.kind === 'native-select' ? live.toLowerCase() === expected.toLowerCase()
         : sp.append ? live.endsWith(expected) : live === expected;
-      const head = { verified: holds, value: outValue(el, String(live).slice(0, 300)) };
+      const spaced = !exact && r.kind !== 'native-select' && !sp.append && bare(expected) !== '' && bare(live) === bare(expected);
+      const holds = exact || spaced;
+      const head = { verified: holds, value: outValue(el, String(live).slice(0, 300)), ...(spaced ? { reformatted: 'the page added spaces/dashes' } : {}) };
       if (!holds) head.reason = `the field now reads ${JSON.stringify(head.value)} instead of the value written — the page reformatted, rejected or reverted it; do not report the written value as set`;
       return head;
     };

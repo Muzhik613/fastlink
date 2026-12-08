@@ -52,10 +52,13 @@ ${frame.includes('id=bf') ? `<script>const d = document.getElementById('bf').con
 </body></html>`;
 
 const srv = http.createServer((req, res) => {
-  if (req.url.startsWith('/checkout/payment/hosted-field')) { res.writeHead(302, { location: `http://localhost:${PORT}/customization/form` }); return res.end(); }
+  if (req.url.startsWith('/checkout/payment/hosted-field')) { res.writeHead(302, { location: `http://localhost:${PORT}/customization/${req.url.includes('card') ? 'card' : 'form'}` }); return res.end(); }
+  if (req.url.startsWith('/customization/card')) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(`<!doctype html><html><body style="margin:0"><label for=cc>Credit Card Number</label><input id=cc autocomplete=cc-number style="width:300px;height:30px">
+<script>const cc = document.getElementById('cc'); cc.addEventListener('input', () => { cc.value = cc.value.replace(/\\D/g, '').replace(/(\\d{4})(?=\\d)/g, '$1 '); });</script></body></html>`); }
   res.writeHead(200, { 'content-type': 'text/html' });
   if (req.url.startsWith('/redir')) return res.end(`<!doctype html><html><body><h1>Payment</h1><label>Credit Card Number</label>
-<div style="width:480px;height:300px"><iframe src="/checkout/payment/hosted-field?version=1" style="width:100%;height:100%;border:0"></iframe></div></body></html>`);
+<div style="width:480px;height:300px"><iframe src="/checkout/payment/hosted-field?version=1" style="width:100%;height:100%;border:0"></iframe></div>
+<div style="width:480px;height:60px"><iframe src="/checkout/payment/hosted-field?card=1" style="width:100%;height:100%;border:0"></iframe></div></body></html>`);
   if (req.url.startsWith('/customization/form')) return res.end(req.url.includes('dp') ? INNER_DP : req.url.includes('nx') ? INNER_NX : req.url.includes('pd') ? INNER_PD : INNER);
   if (req.url.startsWith('/dp')) return res.end(DIALOG('<iframe id=cf src="/customization/form?dp" style="width:480px;height:300px;border:0"></iframe>'));
   if (req.url.startsWith('/nx')) return res.end(DIALOG('<iframe id=cf src="/customization/form?nx" style="width:480px;height:300px;border:0"></iframe>'));
@@ -163,12 +166,14 @@ try {
     const fr = (snap.frames || [])[0];
     const wid = fr && (fr.items || []).find((i) => /Laptop Width/.test(i.label || ''));
     check('/redir fast_snapshot: the redirected frame is read', !!wid && /^f\d+:/.test(String(wid.i)), JSON.stringify(snap).slice(0, 1200));
-    const named = (await call('fast_snapshot', { tabId, frame: 'hosted-field' })).result || {};
-    check('/redir frame:"hosted-field" (the src) names it', !named.error && /Laptop Length/.test(JSON.stringify(named)), JSON.stringify(named).slice(0, 600));
+    const named = (await call('fast_snapshot', { tabId, frame: 'hosted-field?version' })).result || {};
+    check('/redir frame:"hosted-field?version" (the src) names it', !named.error && /Laptop Length/.test(JSON.stringify(named)), JSON.stringify(named).slice(0, 600));
     const r = (await call('fast_fill', { tabId, fields: { 'Laptop Length (Max: 16.5 inch)': '15', 'Laptop Width (Max: 11.5 inch)': '10' } })).result || {};
     const rd = (await call('fast_frame_read', { tabId, frame: 'customization/form', fields: ['Laptop Length (Max: 16.5 inch)', 'Laptop Width (Max: 11.5 inch)'] })).result || {};
     const v = (k) => JSON.stringify(rd.fields?.[k] || '');
     check('/redir fast_fill: lands in the frame + verified', !r.error && r.verified === true && r.filled === 2 && v('Laptop Length (Max: 16.5 inch)').includes('15') && v('Laptop Width (Max: 11.5 inch)').includes('10'), JSON.stringify([r, rd]).slice(0, 1200));
+    const cf = (await call('fast_fill', { tabId, match: 'Credit Card Number', value: '4111111111111111', noSnapshot: true })).result || {};
+    check('/redir card field the page spaces out: verified, masked', !cf.error && cf.verified === true && !/4111/.test(JSON.stringify(cf)), JSON.stringify(cf).slice(0, 800));
     if (wid) {
       const c = (await call('fast_fill', { tabId, match: 'Laptop Width (Max: 11.5 inch)', value: '' })).result;
       const x = (await call('fast_click_xy', { tabId, x: wid.x + 10, y: wid.y + 10, noSnapshot: true })).result || {};
