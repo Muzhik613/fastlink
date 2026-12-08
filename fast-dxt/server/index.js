@@ -98,11 +98,21 @@ function serve() {
   // A stdio server lives exactly as long as its parent: when the pipe closes (clean exit,
   // crash, SIGKILL) stdin ends and we exit. hvm 2026-09-16 had 350 orphans before this.
   // Covered by test/stdio-orphan.test.mjs.
+  // Every graceful exit first ends this session on the relay, so the browser closes the tabs it
+  // opened (fb#45); capped, so a dead relay never holds the exit. SIGKILL can't: the browser's
+  // 30-minute idle close covers that.
   let leaving = false;
-  const exitWithParent = (why) => () => { if (!leaving) { leaving = true; log(`exiting: ${why}`); } process.exit(0); };
-  process.stdin.once('end', exitWithParent('stdin ended (the MCP client closed the pipe)'));
-  process.stdin.once('close', exitWithParent('stdin closed (the MCP client closed the pipe)'));
-  watchForDeath();
+  const leave = (why) => {
+    if (leaving) return;
+    leaving = true;
+    log(`exiting: ${why}`);
+    const cap = new Promise((r) => setTimeout(r, END_SESSION_CAP_MS).unref());
+    Promise.race([helper.endSession().then((ended) => { if (ended) log('ended the relay session (its tabs close)'); }, (e) => log(`session end not sent: ${e.message}`)), cap])
+      .finally(() => process.exit(0));
+  };
+  process.stdin.once('end', () => leave('stdin ended (the MCP client closed the pipe)'));
+  process.stdin.once('close', () => leave('stdin closed (the MCP client closed the pipe)'));
+  watchForDeath(leave);
   log(`helper ${HELPER_VERSION} up (node ${process.version}, parent pid ${process.ppid}, ${loadAgent() ? 'paired' : `unpaired: ${agentFilePath()} missing`})`);
 }
 
@@ -114,17 +124,15 @@ function serve() {
 // out-of-memory killer, kill -9) cannot be caught: the hourly heartbeat's last line, with
 // its memory figure, is what dates and explains that case.
 const HEARTBEAT_MS = 60 * 60 * 1000;
-function watchForDeath() {
+const END_SESSION_CAP_MS = 2000;
+function watchForDeath(leave) {
   const mb = () => `${Math.round(process.memoryUsage().rss / 1048576)} MB`;
-  process.stdout.on('error', (e) => {
-    log(`stdout failed (${e.code || e.message}): the MCP client is gone; exiting`);
-    process.exit(0);
-  });
+  process.stdout.on('error', (e) => leave(`stdout failed (${e.code || e.message}): the MCP client is gone`));
   process.stderr.on('error', () => { /* stderr gone: log.js still writes the file */ });
   process.on('uncaughtException', (e) => log(`uncaught exception (kept running): ${e?.stack || e}`));
   process.on('unhandledRejection', (e) => log(`unhandled rejection (kept running): ${e?.stack || e}`));
   for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT']) {
-    process.once(sig, () => { log(`exiting: got ${sig} (parent pid now ${process.ppid}, rss ${mb()})`); process.exit(0); });
+    process.once(sig, () => leave(`got ${sig} (parent pid now ${process.ppid}, rss ${mb()})`));
   }
   process.on('exit', (code) => log(`exit code ${code} after ${Math.round(process.uptime())}s`));
   setInterval(() => log(`alive: up ${Math.round(process.uptime() / 60)} min, rss ${mb()}, parent pid ${process.ppid}`), HEARTBEAT_MS).unref();

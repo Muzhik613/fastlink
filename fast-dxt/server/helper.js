@@ -16,7 +16,9 @@ import { createRelayClient } from './relayClient.js';
 import { PAIR_URL } from './agentFile.js';
 import { withUploadPaths, uploadArgs } from './upload.js';
 
-export const HELPER_VERSION = '2.0.3';
+export const HELPER_VERSION = '2.0.4';
+// the relay's notification that ends this session (fastlink-relay src/mcp.js)
+export const SESSION_END_METHOD = 'notifications/fastlink/session_end';
 export const CLIENT_NAME = `fastlink-helper@${hostname()}`;
 
 // Tools whose own `tabId` argument names the tab to act on — shown to the model, never filled in.
@@ -296,5 +298,13 @@ export function createHelper({ loadAgent, pairCommand, lastBrowserStore = { get:
     }
   }
 
-  return { handle, get pin() { return pin; }, get lastUsed() { return lastUsed; }, myTab };
+  // The MCP client is gone: end this session on the relay, which tells every browser to close the
+  // tabs this session opened (fast-ext sessionTabs.js). False when there was no relay session.
+  async function endSession() {
+    if (!relay?.sessionId) return false;
+    await relay.notify(SESSION_END_METHOD);
+    return true;
+  }
+
+  return { handle, endSession, get pin() { return pin; }, get lastUsed() { return lastUsed; }, myTab };
 }

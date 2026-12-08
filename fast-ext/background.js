@@ -1,4 +1,5 @@
-import { startRelayConnection, sendRelayEvent, stopRelay }  from './src/relayClient.js';
+import { startRelayConnection, sendRelayEvent, stopRelay, sessionTabs }  from './src/relayClient.js';
+import { REAP_ALARM }                             from './src/sessionTabs.js';
 import { startBufferListeners }                  from './src/buffers.js';
 import { dispatchAction }                         from './src/actions/index.js';
 import { getTargetTabId }                         from './src/actions/tab.js';
@@ -419,6 +420,19 @@ function startRelay(c) {
 // it. They no-op until the async config read below starts the relay, which also
 // attempts an immediate connect on start, so no wake is lost.
 chrome.alarms.onAlarm.addListener((a)       => relay?.onAlarm(a));
+// Tabs FastLink sessions opened (src/sessionTabs.js): popups they open, tabs the user takes over,
+// closed tabs, and the once-a-minute idle sweep. Registered here so each event can revive the worker.
+chrome.alarms.create(REAP_ALARM, { periodInMinutes: 1 });
+chrome.alarms.onAlarm.addListener((a) => { if (a?.name === REAP_ALARM) sessionTabs.reap().catch(() => {}); });
+chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => { sessionTabs.tabOpened(d.sourceTabId, d.tabId).catch(() => {}); });
+chrome.tabs.onActivated.addListener(({ tabId }) => { sessionTabs.tabActivated(tabId).catch(() => {}); });
+chrome.tabs.onRemoved.addListener((tabId) => { sessionTabs.tabRemoved(tabId).catch(() => {}); });
+// extension pages only (tests, the options page): run the idle sweep now
+chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  if (m?.type !== 'fastlink:session-tabs' || sender?.id !== chrome.runtime.id) return false;
+  (m.reap ? sessionTabs.reap(Number.isFinite(m.idleMs) ? m.idleMs : undefined) : sessionTabs.owned()).then(reply, (e) => reply({ error: String(e) }));
+  return true;
+});
 chrome.windows.onCreated.addListener(()     => relay?.onWindowCreated());
 chrome.windows.onRemoved.addListener(()     => relay?.onWindowRemoved());
 

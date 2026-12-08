@@ -37,6 +37,10 @@ import { initCallHooks, whenReady, helloFields, runCall } from './callHooks.js';
 import { createCallWatch } from './callWatchdog.js';
 import { connLog } from './connLog.js';
 import { setPolicyFromRelay } from './paymentGate.js';
+import { createSessionTabs } from './sessionTabs.js';
+
+// tabs each session opened, closed when it ends or idles (sessionTabs.js); background.js feeds it tab events
+export const sessionTabs = createSessionTabs({ log: (e, d) => connLog(`tabs_${e}`, d) });
 
 // The target-tab resolver background.js passes in (the same one every call uses).
 let resolveTarget = async () => null;
@@ -235,6 +239,8 @@ async function onMessage(ws, e) {
   if (msg.type === 'watch_ack' || msg.type === 'watch_gone') { relayHooks.onFrame(msg); return; }
   // the payment gate's setting, set by the kit for this desk (docs/PAYMENT-GATE.md §5)
   if (msg.type === 'policy') { setPolicyFromRelay(msg).then((ok) => connLog('policy', { ok, gate: msg.paymentGate === true })); return; }
+  // the session that sent `owner` on its calls is over: close the tabs it opened (sessionTabs.js)
+  if (msg.type === 'session_end' && typeof msg.owner === 'string') { sessionTabs.sessionEnded(msg.owner).catch(() => {}); return; }
   if (msg.type !== 'call' || msg.id == null || !msg.action) return;   // events/hello/etc. — ignore inbound
   // The relay resends a call it got no ack for when this browser redials (the first copy
   // may have gone to a socket that was already gone). A call id runs at most once per
@@ -247,13 +253,21 @@ async function onMessage(ws, e) {
     replies.sendResult({ type: 'result', id: msg.id, code: 'call_interrupted', error: 'FastLink restarted while running this call, so it may have partly run: read the page before retrying.' }, ws);
     return;
   }
+  const owner = typeof msg.owner === 'string' ? msg.owner : null;
+  let startedTab = null;
+  if (owner) {
+    try { startedTab = typeof msg.args?.tabId === 'number' ? msg.args.tabId : await resolveTarget(); } catch { /* no tab */ }
+    sessionTabs.callStarted(owner, msg.action, msg.args, startedTab);
+  }
+  let reply;
   try {
-    const reply = await watch.run(msg.id, msg.action, (ctl) =>
+    reply = await watch.run(msg.id, msg.action, (ctl) =>
       runCall(msg, (action, args) => queue.submit({ id: msg.id, action, args, cancelled: ctl.timedOut }), resolveTarget));
     // Spread reply so {result} or {error, ...extras} (plus origin/tabId) reach the relay verbatim.
     if (!replies.sendResult({ type: 'result', id: msg.id, ...reply }, ws)) connLog('result_held', { action: msg.action });
   } finally {
     runningCalls.delete(msg.id);
+    if (owner) sessionTabs.callEnded(owner, msg.action, msg.args, reply, startedTab).catch(() => {});
   }
 }
 

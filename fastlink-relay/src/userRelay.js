@@ -601,7 +601,7 @@ export class UserRelay extends DurableObject {
       if (!versionAtLeast(v, e.action === SEALED_ACTION ? RESEND_MIN_VERSION.sealed : RESEND_MIN_VERSION.any)) continue;
       e.ws = ws; e.resent = true;
       clearTimeout(e.grace); e.grace = null;
-      try { ws.send(JSON.stringify({ type: 'call', id, action: e.action, args: e.args })); } catch { /* deadline still fails it */ }
+      try { ws.send(JSON.stringify({ type: 'call', id, action: e.action, args: e.args, ...(e.owner ? { owner: e.owner } : {}) })); } catch { /* deadline still fails it */ }
     }
   }
 
@@ -686,11 +686,12 @@ export class UserRelay extends DurableObject {
       // tabKey: which tab's origin this result reports — the call's own tabId, else
       // the browser's current target tab.
       const tabKey = typeof rest.tabId === 'number' ? rest.tabId : null;
-      const entry = { resolve, timer: null, grace: null, ws, deviceToken: target.deviceToken || null, tabKey, action, args: rest, sentAt: Date.now(), timeoutMs, acked: false };
+      const owner = typeof target.owner === 'string' ? target.owner : undefined;
+      const entry = { resolve, timer: null, grace: null, ws, deviceToken: target.deviceToken || null, tabKey, action, args: rest, owner, sentAt: Date.now(), timeoutMs, acked: false };
       this.pending.set(id, entry);
       this.#arm(id, entry, entry.sentAt + timeoutMs);
       try {
-        ws.send(JSON.stringify({ type: 'call', id, action, args: rest }));
+        ws.send(JSON.stringify({ type: 'call', id, action, args: rest, ...(owner ? { owner } : {}) }));
       } catch (e) {
         this.#settle(id, { error: `Send to extension failed: ${e.message}` });
       }
@@ -796,6 +797,14 @@ export class UserRelay extends DurableObject {
   // / Read-only / Block without waiting for the user to look at Claude). The
   // prompt must land in the browser the call was aimed at — not "whichever
   // connected last". Never throws into the call path.
+  // A client's MCP session ended: every browser of this account closes the tabs it opened.
+  endSession(owner) {
+    const frame = JSON.stringify({ type: 'session_end', owner });
+    for (const ws of this.ctx.getWebSockets('ext')) {
+      try { if (ws.readyState === 1) ws.send(frame); } catch { /* non-fatal */ }
+    }
+  }
+
   notifyExtension(obj, target) {
     const ws = target && target.ws;
     try {

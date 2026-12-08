@@ -93,11 +93,21 @@ export async function handleMcpRequest(request, relay) {
 // Hand the freshly-minted session id back on the initialize response. A client
 // that echoes Mcp-Session-Id (Streamable HTTP) keeps the SAME trace across an
 // access-token refresh; one that doesn't is still tracked by its token.
+export const SESSION_END_METHOD = 'notifications/fastlink/session_end';
+
 const traceHeaders = (trace) => (trace.minted ? { 'mcp-session-id': trace.minted } : {});
 
 async function handleOne(rpc, relay, trace) {
   const { id, method, params } = rpc || {};
 
+  // A client ending its session (the helper sends this on exit): the tabs it opened close in every
+  // browser of this account (fast-ext sessionTabs.js). Only the session the request itself belongs to.
+  if (method === SESSION_END_METHOD) {
+    // by its own Mcp-Session-Id only: never the per-token fallback, which may name a sibling helper's session
+    const sid = trace.request.headers.get('mcp-session-id') ? await resolveTraceSession(relay, trace.request) : null;
+    if (sid && sid === trace.request.headers.get('mcp-session-id')) relay.endSession(sid);
+    return null;
+  }
   // Notifications (e.g. notifications/initialized) carry no id and want no reply.
   if (typeof method === 'string' && method.startsWith('notifications/')) return null;
 
@@ -519,6 +529,9 @@ async function dispatchTool(params, relay, trace) {
   const target = await relay.resolveTarget(browser, lastBrowser);
   if (target.error) return textResult(target);
   trace.routed = target.name;
+  // every frame of this call (batch steps, nav settles too) names its session: the extension
+  // closes the tabs a session opened once it ends (sessionTabs.js)
+  if (trace.sessionId) target.owner = trace.sessionId;
   {
     const bad = badTabId(args);
     if (bad) return textResult(bad);

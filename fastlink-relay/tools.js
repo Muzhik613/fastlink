@@ -197,11 +197,12 @@ const BROWSER_TOOLS = [
   },
   {
     name: 'fast_tab',
-    description: 'Open `url` in a new tab and wait for it to load. Returns the tab id and a page preview to act on.',
+    description: 'Open `url` in a new tab and wait for it to load. Returns the tab id and a page preview to act on. FastLink closes the tab when this session ends or leaves it idle for 30 minutes; pass keep:true for a tab the person should keep (e.g. a page you opened for them to read or use).',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'URL to open.' },
+        keep: { type: 'boolean', description: 'true: leave this tab open after the session (never closed automatically).' },
         background: { type: 'boolean', description: 'Default true: opens without raising Chrome. false: bring it to the front.' },
         waitMs: { type: 'number', description: 'Max load wait in ms (default 10000).' },
         noSnapshot: { type: 'boolean', description: 'Skip the page preview.' },
