@@ -4,6 +4,10 @@
 // inch)" with an aria-describedby char counter. fast_fill landed the values but verify threw
 // "Cannot read properties of undefined (reading 'maskValue')" and the call said "nothing done";
 // fast_type / fast_click_xy could not focus those inputs (focus stayed on the dialog's Close button).
+// fb#44 (BigCommerce checkout, mac 0.4.57): the card fields' iframes have a same-origin src
+// (/checkout/payment/hosted-field) that the server redirects to payments.bigcommerce.com, so no
+// frame URL matched any rendered <iframe>: fast_snapshot listed no frames, frame:"hosted-field"
+// said "no visible frame", fast_fill found nothing. /redir: the same, 127.0.0.1 → localhost.
 // Variants: /dlg (http(s) same-origin iframe: page.js injected into the frame), /blank (a
 // parent-written about:blank frame the top page.js reads itself).
 import { createRequire } from 'node:module';
@@ -48,7 +52,10 @@ ${frame.includes('id=bf') ? `<script>const d = document.getElementById('bf').con
 </body></html>`;
 
 const srv = http.createServer((req, res) => {
+  if (req.url.startsWith('/checkout/payment/hosted-field')) { res.writeHead(302, { location: `http://localhost:${PORT}/customization/form` }); return res.end(); }
   res.writeHead(200, { 'content-type': 'text/html' });
+  if (req.url.startsWith('/redir')) return res.end(`<!doctype html><html><body><h1>Payment</h1><label>Credit Card Number</label>
+<div style="width:480px;height:300px"><iframe src="/checkout/payment/hosted-field?version=1" style="width:100%;height:100%;border:0"></iframe></div></body></html>`);
   if (req.url.startsWith('/customization/form')) return res.end(req.url.includes('dp') ? INNER_DP : req.url.includes('nx') ? INNER_NX : req.url.includes('pd') ? INNER_PD : INNER);
   if (req.url.startsWith('/dp')) return res.end(DIALOG('<iframe id=cf src="/customization/form?dp" style="width:480px;height:300px;border:0"></iframe>'));
   if (req.url.startsWith('/nx')) return res.end(DIALOG('<iframe id=cf src="/customization/form?nx" style="width:480px;height:300px;border:0"></iframe>'));
@@ -148,7 +155,29 @@ try {
     const res = r.result || r;
     check(`${p} mask cannot load: fails closed, nothing written`, st.len === '' && /card_mask_not_loaded|DOM tools cannot read/.test(JSON.stringify(res)), JSON.stringify([st, r]).slice(0, 1200));
   }
-  for (const p of (process.env.ONLY ? process.env.ONLY.split(',') : ['/dlg?t', '/dp?t', '/pd?t', '/sbx?t', '/srcdoc?t']).filter((x) => x !== '/nx?t')) {
+  if (!process.env.ONLY || process.env.ONLY.includes('/redir')) {
+    const t = await call('fast_tab', { url: `http://127.0.0.1:${PORT}/redir?t`, noSnapshot: true });
+    const tabId = t.result?.tabId;
+    await sleep(1000);
+    const snap = (await call('fast_snapshot', { tabId })).result || {};
+    const fr = (snap.frames || [])[0];
+    const wid = fr && (fr.items || []).find((i) => /Laptop Width/.test(i.label || ''));
+    check('/redir fast_snapshot: the redirected frame is read', !!wid && /^f\d+:/.test(String(wid.i)), JSON.stringify(snap).slice(0, 1200));
+    const named = (await call('fast_snapshot', { tabId, frame: 'hosted-field' })).result || {};
+    check('/redir frame:"hosted-field" (the src) names it', !named.error && /Laptop Length/.test(JSON.stringify(named)), JSON.stringify(named).slice(0, 600));
+    const r = (await call('fast_fill', { tabId, fields: { 'Laptop Length (Max: 16.5 inch)': '15', 'Laptop Width (Max: 11.5 inch)': '10' } })).result || {};
+    const rd = (await call('fast_frame_read', { tabId, frame: 'customization/form', fields: ['Laptop Length (Max: 16.5 inch)', 'Laptop Width (Max: 11.5 inch)'] })).result || {};
+    const v = (k) => JSON.stringify(rd.fields?.[k] || '');
+    check('/redir fast_fill: lands in the frame + verified', !r.error && r.verified === true && r.filled === 2 && v('Laptop Length (Max: 16.5 inch)').includes('15') && v('Laptop Width (Max: 11.5 inch)').includes('10'), JSON.stringify([r, rd]).slice(0, 1200));
+    if (wid) {
+      const c = (await call('fast_fill', { tabId, match: 'Laptop Width (Max: 11.5 inch)', value: '' })).result;
+      const x = (await call('fast_click_xy', { tabId, x: wid.x + 10, y: wid.y + 10, noSnapshot: true })).result || {};
+      const ty = (await call('fast_type', { tabId, text: '9.5' })).result || {};
+      const rd2 = (await call('fast_frame_read', { tabId, frame: 'customization/form', fields: ['Laptop Width (Max: 11.5 inch)'] })).result || {};
+      check('/redir fast_click_xy + fast_type: text in the frame input', JSON.stringify(rd2.fields?.['Laptop Width (Max: 11.5 inch)'] || '').includes('9.5') && !ty.error, JSON.stringify([c, x, ty, rd2]).slice(0, 1200));
+    }
+  }
+  for (const p of (process.env.ONLY ? process.env.ONLY.split(',') : ['/dlg?t', '/dp?t', '/pd?t', '/sbx?t', '/srcdoc?t']).filter((x) => x !== '/nx?t' && x !== '/redir?t')) {
     const t = await call('fast_tab', { url: `http://127.0.0.1:${PORT}${p}`, noSnapshot: true });
     const tabId = t.result?.tabId;
     await sleep(1000);

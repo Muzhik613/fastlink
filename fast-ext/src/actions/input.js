@@ -350,11 +350,17 @@ async function followFocus(runIn, childrenOf) {
     // a URL-less frame (about:blank / about:srcdoc / javascript:) → its blank child frames
     if (!cands.length && d.blank) cands = kids.filter((k) => /^(about:(blank|srcdoc)|javascript:)/i.test(k.url || 'about:blank'));
     if (!cands.length) cands = kids.filter((k) => origin(k.url) && origin(k.url) !== 'null' && origin(k.url) === origin(d.src));
+    // a frame that redirected away from its src (fb#44, BigCommerce hosted
+    // fields: same-origin src → payments.bigcommerce.com) → any child whose
+    // document holds a focused field
+    const anyKid = !cands.length;
+    if (anyKid) cands = kids;
     if (!cands.length) return unreachable(via);
     let next = null, nextId = cands[0].id;
     for (const c of cands) {
       const r = await runIn(c.id);
       if (!r) continue;
+      if (anyKid && NO_FIELD.has(r.tag)) continue;
       if (!next) { next = r; nextId = c.id; }
       if (!NO_FIELD.has(r.tag)) { next = r; nextId = c.id; break; }
       if (cands.length === 1) break;

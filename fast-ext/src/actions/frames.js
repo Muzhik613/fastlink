@@ -206,12 +206,53 @@ export async function frameTree(tabId) {
 // The child frames of one parent that its rendered <iframe> elements point at:
 // each rendered element (`kids` from frameProbe, in the parent's priority order)
 // takes one unclaimed child whose URL is exactly its src, else one of the same
-// origin. A child no rendered element claims is a hidden / zero-size / not-http
-// frame and is not returned. Returns [{ id, url, kid }]. Pure.
-export function matchChildFrames(children, kids) {
+// origin, else — a frame that REDIRECTED away from its src (fb#44, BigCommerce:
+// src /checkout/payment/hosted-field → payments.bigcommerce.com/pay/hosted_forms)
+// — the child at the same index of the parent's window.frames (`kid.idx`; each
+// leftover child reports its own index, asked only when such a leftover exists).
+// A child no rendered element claims is a hidden / zero-size / not-http frame
+// and is not returned. Returns [{ id, url, kid }].
+export async function matchChildFrames(tabId, children, kids) {
+  const { out, free, left } = matchByUrl(children, kids);
+  if (!left.length || !free.length) return out;
+  const idx = await childIndexes(tabId, free.map((c) => c.id));
+  for (const kid of left) {
+    const i = free.findIndex((c) => kid.idx >= 0 && idx.get(c.id) === kid.idx);
+    if (i >= 0) out.push({ ...free.splice(i, 1)[0], kid });
+  }
+  return out;
+}
+
+// The URL pass of matchChildFrames: exact src, then same origin. Returns the
+// matches, the children left free and the kids left unclaimed. Pure.
+export function matchByUrl(children, kids) {
   const free = [...(children || [])];
-  const out = [];
-  for (const kid of kids || []) { const c = claimChild(free, kid.src); if (c) out.push({ ...c, kid }); }
+  const out = [], left = [];
+  for (const kid of kids || []) { const c = claimChild(free, kid.src); if (c) out.push({ ...c, kid }); else left.push(kid); }
+  return { out, free, left };
+}
+
+// Runs in ONE child frame: its index in the parent's window.frames, or -1.
+// WindowProxy identity and indexed `frames` access are allowed cross-origin.
+function frameIndexInParent() {
+  try {
+    const p = window.parent;
+    if (p === window) return -1;
+    for (let i = 0; i < p.frames.length && i < 1000; i++) if (p.frames[i] === window) return i;
+  } catch {}
+  return -1;
+}
+
+// Map frameId → index in its parent's window.frames, for exactly these frames.
+async function childIndexes(tabId, ids) {
+  const out = new Map();
+  const run = async (frameIds) => {
+    const res = await chrome.scripting.executeScript({ target: { tabId, frameIds }, world: 'ISOLATED', func: frameIndexInParent });
+    for (const r of res || []) if (r && typeof r.result === 'number') out.set(r.frameId, r.result);
+  };
+  try { await run(ids); } catch {
+    if (ids.length > 1) for (const id of ids) { try { await run([id]); } catch {} }
+  }
   return out;
 }
 
@@ -260,6 +301,10 @@ function frameProbe(needle, maxKids) {
   const kids = [];
   const els = document.querySelectorAll('iframe,frame');
   const vw = window.innerWidth || 0, vh = window.innerHeight || 0;
+  // element → its index in window.frames: the identity of a frame that
+  // redirected away from its src (matchChildFrames)
+  const slot = new Map();
+  try { for (let i = 0; i < window.frames.length && i < 1000; i++) slot.set(window.frames[i], i); } catch {}
   const t0 = Date.now();
   for (let i = 0; i < els.length; i++) {
     if ((i & 127) === 127 && Date.now() - t0 > 30) break;
@@ -273,7 +318,13 @@ function frameProbe(needle, maxKids) {
     const inView = r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
     let origin = '';
     try { origin = new URL(src).origin; } catch {}
-    kids.push({ src, origin, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height),
+    // only an element that names a real src: a srcdoc / src-less frame is the
+    // top page.js's own to read (an empty src resolves to the page URL above)
+    let idx = -1;
+    if (el.getAttribute('src') && !el.hasAttribute('srcdoc')) {
+      try { idx = slot.has(el.contentWindow) ? slot.get(el.contentWindow) : -1; } catch {}
+    }
+    kids.push({ src, origin, idx, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height),
       cx: r.left + (el.clientLeft || 0), cy: r.top + (el.clientTop || 0), inView });
   }
   kids.sort((a, b) => (b.inView - a.inView) || (b.w * b.h - a.w * a.h));
@@ -337,7 +388,7 @@ export async function waitTextAnyFrame(args, topWait, { cancelTop, walk = FRAME_
       // a new pass: the frame tree as it is now, from the top document down
       tree = await frameTree(tabId);
       const topKids = tree.size ? await renderedFrames(tabId, 0) : [];
-      pass = matchChildFrames(tree.get(0), topKids).map((k) => ({ ...k, depth: 1 }));
+      pass = (await matchChildFrames(tabId, tree.get(0), topKids)).map((k) => ({ ...k, depth: 1 }));
       cursor = 0;
       if (!pass.length) { await pause(backoff); backoff = Math.min(backoff * 2, walk.maxMs); continue; }
     }
@@ -357,7 +408,7 @@ export async function waitTextAnyFrame(args, topWait, { cancelTop, walk = FRAME_
           found: { text, frame: originOf(r.url), frameId: f.id }, inFrame: true,
         };
       }
-      if (f.depth < walk.depth) for (const k of matchChildFrames(tree.get(f.id), r.kids)) pass.push({ ...k, depth: f.depth + 1 });
+      if (f.depth < walk.depth) for (const k of await matchChildFrames(tabId, tree.get(f.id), r.kids)) pass.push({ ...k, depth: f.depth + 1 });
     }
     if (cursor >= pass.length) { await pause(backoff); backoff = Math.min(backoff * 2, walk.maxMs); }
     else await pause(walk.gapMs);
@@ -399,7 +450,7 @@ export async function waitTextAnyFrame(args, topWait, { cancelTop, walk = FRAME_
 // enumeration the text wait walks), mapped to extension frame ids through
 // webNavigation (only asked when such a frame exists), nested to REACH.depth,
 // at most REACH.maxFrames — in-view first, then the largest.
-export const REACH = { maxFrames: 4, depth: 2, dryMs: 1500, snapMs: 2500, retryMs: 250 };
+export const REACH = { maxFrames: 8, depth: 2, dryMs: 1500, snapMs: 2500, retryMs: 250 };
 
 // The frames the user SEES that DOM tools did not read: rendered in the top
 // document, on screen, at least NOTICE_MIN, and not in `readSrcs`. Named up
@@ -439,10 +490,11 @@ export async function frameTargets(ctx, { topKids } = {}) {
       const seen = p.kids || await renderedFrames(ctx.tabId, p.frameId);
       if (!seen.length) continue;
       if (!tree) tree = await frameTree(ctx.tabId);
-      const free = [...(tree.get(p.frameId) || [])];
+      const matched = await matchChildFrames(ctx.tabId, tree.get(p.frameId), seen);
+      const byKid = new Map(matched.map((m) => [m.kid, m]));
       for (const f of seen) {
         if (targets.length >= REACH.maxFrames) break;
-        const child = claimChild(free, f.src);
+        const child = byKid.get(f);
         if (!child) { unmapped.push({ parent: p.frameId, src: f.src }); continue; }
         const t = {
           frameId: child.id, origin: f.origin, url: child.url, src: f.src, parent: p.frameId,
@@ -516,7 +568,7 @@ export async function snapshotWithFrames(ctx, args) {
 // instead of the call answering "no visible frame".
 async function namedTargets(ctx, want) {
   const byId = /^f?(\d+)$/.exec(want);
-  const pick = (targets) => targets.filter((t) => (byId ? t.frameId === Number(byId[1]) : (t.url.includes(want) || t.origin.includes(want))));
+  const pick = (targets) => targets.filter((t) => (byId ? t.frameId === Number(byId[1]) : (t.url.includes(want) || t.src.includes(want) || t.origin.includes(want))));
   let { targets } = await frameTargets(ctx);
   let hits = pick(targets);
   if (!hits.length) {
