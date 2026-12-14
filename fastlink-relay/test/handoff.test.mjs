@@ -139,3 +139,25 @@ test('fast_handoff_cancel ends the link at once; wait reports cancelled', async 
   assert.equal((await phone(env, data.url)).status, 404);
   bot.stop();
 });
+
+test('fb#46: an explicit region is shown and reported found even when the browser detects nothing; string numbers work', async () => {
+  // An older extension: the region crop comes back, but found:false (its detection missed a same-origin frame).
+  const { r, bot } = await setup((c) => (c.action === 'handoff_frame'
+    ? { result: { tabId: 7, found: false, crop: { x: 362, y: 294, w: 700, h: 265 }, dataUrl: JPEG }, tabId: 7, origin: 'https://demo.test' } : null));
+  const { data } = await mcpCall(r, 'fast_handoff', { browser: 'b', tabId: 7, region: { x: '362', y: 294, w: 700, h: '265' } });
+  assert.equal(data.found, true);
+  assert.equal(data.region, 'shown');
+  assert.doesNotMatch(data.hint, /No captcha frame/);
+  const f = bot.calls.find((c) => c.action === 'handoff_frame');
+  assert.deepEqual(f.args.region, { x: 362, y: 294, w: 700, h: 265 }, 'the browser gets numbers');
+  bot.stop();
+});
+
+test('fb#46: a region that is not numbers is dropped, detection is used, and the result says so', async () => {
+  const { r, bot } = await setup();
+  const { data } = await mcpCall(r, 'fast_handoff', { browser: 'b', tabId: 7, region: { x: 'left', y: 1, w: 2, h: 3 } });
+  assert.equal(data.found, true);
+  assert.match(data.region, /unusable/);
+  assert.equal(bot.calls.find((c) => c.action === 'handoff_frame').args.region, undefined);
+  bot.stop();
+});

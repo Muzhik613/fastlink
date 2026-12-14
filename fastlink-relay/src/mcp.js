@@ -202,11 +202,14 @@ async function profileOnRelay(relay, args, browser) {
 }
 
 // Captcha frames in a snapshot (by frame origin/title, or named in the frames note).
-const CAPTCHA_RE = /recaptcha|hcaptcha|challenges\.cloudflare\.com|cloudflare security challenge|arkoselabs|funcaptcha|captcha/i;
+const CAPTCHA_RE = /recaptcha|hcaptcha|challenges\.cloudflare\.com|cloudflare security challenge|arkoselabs|funcaptcha|captcha|akamai challenge|_sec\/cp_challenge/i;
+// A same-origin challenge frame (Akamai Bot Manager, fb#46) is named by its check, not its origin.
+const HUMAN_RE = /i['’]?m not a robot|verify (that )?you('| a)re (a )?human/i;
 const CAPTCHA_HINT = 'A captcha / human check is on this page. Do not solve it: call fast_handoff (same tabId), send the user the link, then fast_handoff_wait.';
 function hasCaptcha(snap) {
   const frames = Array.isArray(snap.frames) ? snap.frames : [];
-  return frames.some((f) => CAPTCHA_RE.test(`${f.frame || ''} ${f.title || ''} ${f.url || ''}`)) || CAPTCHA_RE.test(JSON.stringify([snap.frameNotice || '', snap.opaqueFrames || []]));
+  return frames.some((f) => CAPTCHA_RE.test(`${f.frame || ''} ${f.title || ''} ${f.url || ''}`)
+    || (Array.isArray(f.items) && f.items.some((it) => HUMAN_RE.test(`${it?.text || ''} ${it?.label || ''}`)))) || CAPTCHA_RE.test(JSON.stringify([snap.frameNotice || '', snap.opaqueFrames || []]));
 }
 
 // Mutating actions blocked when a site is in read-only consent mode (SAFETY §7).

@@ -95,9 +95,22 @@ function kick(relay, rec) {
 
 // ---- agent side (called from mcp.js) -------------------------------------------------------
 
+// {x,y,w,h} as numbers (some clients send numeric strings), else null. An explicit region is
+// what the phone shows, even when the browser's own detection finds nothing (fb#46).
+export function cleanRegion(r) {
+  if (!r || typeof r !== 'object') return null;
+  const o = {};
+  for (const k of ['x', 'y', 'w', 'h']) {
+    const n = typeof r[k] === 'string' && r[k].trim() !== '' ? Number(r[k]) : r[k];
+    if (typeof n !== 'number' || !Number.isFinite(n)) return null;
+    o[k] = n;
+  }
+  return o.w > 0 && o.h > 0 ? o : null;
+}
+
 export async function handoffCreate(relay, target, args, { origin, relayOrigin }) {
   const minutes = Math.min(HANDOFF_MAX_MIN, Math.max(1, Number(args.minutes) || HANDOFF_DEFAULT_MIN));
-  const region = args.region && typeof args.region === 'object' ? args.region : null;
+  const region = cleanRegion(args.region);
   // The first frame binds the tab (the call's own tabId, else the target tab) and proves the
   // browser can do it. Nothing is created if it can't.
   const first = unwrap(await relay.callExtension('handoff_frame', { ...(typeof args.tabId === 'number' ? { tabId: args.tabId } : {}), ...(region ? { region } : {}) }, 15000, target));
@@ -119,13 +132,15 @@ export async function handoffCreate(relay, target, args, { origin, relayOrigin }
   m.found = !!first.found;
   if (first.dataUrl && first.crop) setFrame(m, first);
   relay.audit('fast_handoff', { tabId: rec.tabId, minutes }, true, target);
+  const shown = !!(first.dataUrl && first.crop);
   return {
     handoffId: id,
     url: `${relayOrigin}/h/${token}`,
     expiresAt: new Date(rec.exp).toISOString(),
     tabId: rec.tabId,
-    found: !!first.found,
-    hint: first.found
+    found: !!first.found || !!(region && shown),
+    ...(args.region ? { region: region && shown ? 'shown' : 'unusable (not numbers or off-screen); the check is found automatically instead' } : {}),
+    hint: first.found || (region && shown)
       ? 'Send the url to the user (it works on one device, until Done or expiry), then call fast_handoff_wait with handoffId. Do not touch this tab meanwhile.'
       : 'No captcha frame is visible in that tab yet. The page will show it once it appears; or call again with region. Send the url, then call fast_handoff_wait.',
   };
@@ -220,7 +235,7 @@ export async function handoffRequest(relay, request) {
   const m = mem(relay, id);
   if (op === 'state') {
     kick(relay, rec);
-    const live = !!m.frame && !m.err && (Date.now() - m.frame.at < LIVE_MS || (m.tapBusy && Date.now() - m.tapBusy < 15000));
+    const live = !!m.frame && !m.err && (Date.now() - m.frame.at < LIVE_MS || (!!m.tapBusy && Date.now() - m.tapBusy < 15000));
     return json({ status: 'pending', live, tapping: !!m.tapBusy, seq: m.frame && !m.frame.gone ? m.frame.seq : 0, found: !!m.found,
       ...(m.siteChanged ? { why: 'The page moved to another site.' } : m.err ? { why: 'Reconnecting to the browser…' } : {}) }, 200, setCookie);
   }
