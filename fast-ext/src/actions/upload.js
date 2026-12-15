@@ -140,7 +140,7 @@ export function pickInput(frames, { selector, match, ref, frame } = {}, files = 
       const kinds = [...new Set(files.map((f) => f.type || 'unknown type'))].join(', ');
       const one = usable.length === 1 ? usable[0] : null;
       return {
-        error: `fast_upload: ${one ? `that file input (accept="${one.accept}"${files.length > 1 && !one.multiple ? ', one file only' : ''})` : `none of the ${usable.length} matching file inputs`} takes ${files.length > 1 ? 'these files' : 'this file'} (${kinds}); the site would refuse ${files.length > 1 ? 'them' : 'it'} as not supported.${elsewhere.length ? ' Use one of `fits` by ref.' : ' Open the site\'s menu for this kind of file (e.g. Photos & videos) first, then call fast_upload again.'}`,
+        error: `fast_upload: ${one ? `that file input (accept="${one.accept}"${files.length > 1 && !one.multiple ? ', one file only' : ''}) does not take` : `none of the ${usable.length} matching file inputs takes`} ${files.length > 1 ? 'these files' : 'this file'} (${kinds}); the site would refuse ${files.length > 1 ? 'them' : 'it'} as not supported.${elsewhere.length ? ' Use one of `fits` by ref.' : ' Open the site\'s menu for this kind of file (e.g. Photos & videos) first, then call fast_upload again.'}`,
         code: 'accept_mismatch', inputs: usable.slice(0, 20).map(describe), ...(elsewhere.length ? { fits: elsewhere.slice(0, 20) } : {}),
       };
     }

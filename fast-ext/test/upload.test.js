@@ -125,7 +125,7 @@ test('files narrow the choice: videos go to Photos & videos, not Document or the
 test('a named input that refuses the files is not used: accept_mismatch names the inputs that fit', () => {
   const r = pickInput(WA(), { ref: '0:2' }, MP4);
   assert.equal(r.code, 'accept_mismatch');
-  assert.match(r.error, /accept="image\/\*"/);
+  assert.match(r.error, /that file input \(accept="image\/\*", one file only\) does not take these files \(video\/mp4\)/);
   assert.deepEqual(r.fits.map((i) => i.ref), ['0:0', '0:1']);
   const octet = pickInput(WA(), { ref: '0:1' }, [{ name: 'v', type: 'application/octet-stream' }]);
   assert.equal(octet.code, 'accept_mismatch');
