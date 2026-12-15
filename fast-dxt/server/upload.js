@@ -7,7 +7,7 @@
 // what one relay call carries (base64 of 10 MB stays under the 16 MB frame cap).
 import { mkdirSync, openSync, readSync, closeSync, fstatSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 
 export const UPLOAD_MAX_FILES = 10;
 export const UPLOAD_MAX_BYTES = 10 * 1024 * 1024; // all files together
@@ -16,17 +16,7 @@ export function uploadDir() {
   return resolve(process.env.FASTLINK_UPLOAD_DIR || join(homedir(), '.fastlink', 'uploads'));
 }
 
-const TYPES = {
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
-  '.heic': 'image/heic', '.heif': 'image/heif', '.bmp': 'image/bmp', '.svg': 'image/svg+xml', '.avif': 'image/avif',
-  '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.3gp': 'video/3gpp', '.m4v': 'video/x-m4v',
-  '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.wav': 'audio/wav',
-  '.pdf': 'application/pdf', '.txt': 'text/plain', '.csv': 'text/csv', '.json': 'application/json', '.zip': 'application/zip',
-  '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  '.xls': 'application/vnd.ms-excel', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  '.ppt': 'application/vnd.ms-powerpoint', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-};
-export const mimeType = (name) => TYPES[extname(name).toLowerCase()] || 'application/octet-stream';
+// No type here: the relay types every file from its bytes and name (sniffType, one source).
 
 const mb = (n) => (n / 1024 / 1024).toFixed(1);
 
@@ -66,7 +56,7 @@ export function readUploads(paths, dir = uploadDir()) {
         if (n <= 0) break;
         off += n;
       }
-      files.push({ name: basename(real), type: mimeType(real), size: off, data: buf.subarray(0, off).toString('base64') });
+      files.push({ name: basename(real), size: off, data: buf.subarray(0, off).toString('base64') });
     } catch (e) {
       return { error: `Can't read ${p}: ${e.message}` };
     } finally {
@@ -103,5 +93,5 @@ export function uploadArgs(args) {
   const { paths, files: _ignored, ...rest } = args;
   const r = readUploads(paths);
   if (r.error) return r;
-  return { args: { ...rest, files: r.files.map(({ name, type, data }) => ({ name, type, data })) } };
+  return { args: { ...rest, files: r.files.map(({ name, data }) => ({ name, data })) } };
 }

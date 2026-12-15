@@ -16,7 +16,7 @@ import { createRelayClient } from './relayClient.js';
 import { PAIR_URL } from './agentFile.js';
 import { withUploadPaths, uploadArgs } from './upload.js';
 
-export const HELPER_VERSION = '2.0.4';
+export const HELPER_VERSION = '2.0.5';
 // the relay's notification that ends this session (fastlink-relay src/mcp.js)
 export const SESSION_END_METHOD = 'notifications/fastlink/session_end';
 export const CLIENT_NAME = `fastlink-helper@${hostname()}`;

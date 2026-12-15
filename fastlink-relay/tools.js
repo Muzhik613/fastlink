@@ -418,7 +418,7 @@ const BROWSER_TOOLS = [
   },
   {
     name: 'fast_upload',
-    description: 'Put files into the page\'s file picker (<input type=file>, hidden or in a frame) as if the user picked them; fires input/change. Works in a background tab. Pick the input by `selector` or `match`; with neither, the page\'s only one. Open the site\'s attach menu first if its input appears only then.',
+    description: 'Put files into the page\'s file picker (<input type=file>, hidden or in a frame) as if the user picked them. Works in a background tab. Pick the input by `selector` or `match`; else the one that accepts the files. Open the site\'s attach menu first if its input appears only then.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -428,7 +428,7 @@ const BROWSER_TOOLS = [
             type: 'object',
             properties: {
               name: { type: 'string', description: 'File name, e.g. "flyer.jpg".' },
-              type: { type: 'string', description: 'MIME type, e.g. "image/jpeg".' },
+              type: { type: 'string', description: 'Optional MIME type; the file\'s own bytes decide when they say.' },
               data: { type: 'string', description: 'The file\'s bytes, base64.' },
             },
             required: ['name', 'data'],

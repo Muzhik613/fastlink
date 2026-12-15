@@ -66,20 +66,14 @@ export function fileInputsInFrame(op, opts) {
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
   };
-  // accept="image/*,.pdf": which files a real picker would have offered
-  const acc = String(el.accept || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-  const fits = (f) => !acc.length || acc.some((a) => a.startsWith('.') ? f.name.toLowerCase().endsWith(a)
-    : a.endsWith('/*') ? f.type.startsWith(a.slice(0, -1)) : f.type === a);
   const dt = new DataTransfer();
   for (const f of files) dt.items.add(new File([decode(f.data)], f.name, { type: f.type, lastModified: Date.now() }));
   el.files = dt.files;
   el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
-  const misfit = files.filter((f) => !fits(f)).map((f) => f.name);
   return {
     filesOnInput: el.files ? el.files.length : 0,
     ...(el.isConnected ? {} : { detached: true }),
-    ...(misfit.length ? { acceptMismatch: `${misfit.join(', ')} not in this input's accept="${el.accept}"; the site may refuse it` } : {}),
   };
 }
 
@@ -90,9 +84,25 @@ const describe = (c) => ({
   ...(c.frameId !== 0 ? { frame: c.url } : {}),
 });
 
+// accept="image/*,video/mp4,.pdf": would a real picker have offered this file? Pure.
+export function acceptFits(accept, file) {
+  const acc = String(accept || '').split(',').map((a) => a.trim().toLowerCase()).filter(Boolean);
+  if (!acc.length) return true;
+  const name = String(file?.name || '').toLowerCase(), type = String(file?.type || '').toLowerCase();
+  return acc.some((a) => (a === '*' || a === '*/*') || (a.startsWith('.') ? name.endsWith(a)
+    : a.endsWith('/*') ? type.startsWith(a.slice(0, -1)) : type === a));
+}
+// An input takes the whole set: every file fits its accept, and several files need multiple.
+const takesAll = (c, files) => (files.length <= 1 || c.multiple) && files.every((f) => acceptFits(c.accept, f));
+// A real list ("image/*,video/mp4") rather than anything ("*", none): WhatsApp's Photos & videos
+// input over its Document one, which would send a video as a file attachment.
+const specific = (c) => { const a = String(c.accept || '').trim(); return !!a && a !== '*' && a !== '*/*'; };
+
 // Pure: the frames' lists → the one input to use, or an error listing the candidates.
-// frames: [{frameId, result: {url, inputs, nonFile?, badSelector?}}]
-export function pickInput(frames, { selector, match, ref, frame } = {}) {
+// frames: [{frameId, result: {url, inputs, nonFile?, badSelector?}}]; files: [{name, type}] —
+// with files, an input whose accept refuses them is never used (the site would say "not
+// supported", fb#47) and several candidates are narrowed to the one that takes them.
+export function pickInput(frames, { selector, match, ref, frame } = {}, files = []) {
   const inFrame = frames.filter((f) => !frame || String(f.result?.url || '').includes(frame));
   const bad = inFrame.find((f) => f.result?.badSelector);
   if (bad) return { error: `fast_upload: bad selector ${JSON.stringify(selector)}: ${bad.result.badSelector}` };
@@ -121,8 +131,22 @@ export function pickInput(frames, { selector, match, ref, frame } = {}) {
     hits = hits.filter((c) => [c.label, c.name, c.id, c.accept].some((s) => String(s || '').toLowerCase().includes(m)));
     if (!hits.length) return { error: `fast_upload: no file input matches "${match}".`, inputs: listed };
   }
-  const usable = hits.filter((c) => !c.disabled);
+  let usable = hits.filter((c) => !c.disabled);
   if (!usable.length) return { error: 'fast_upload: the matching file input is disabled.', inputs: hits.slice(0, 20).map(describe) };
+  if (files.length) {
+    const fit = usable.filter((c) => takesAll(c, files));
+    if (!fit.length) {
+      const elsewhere = all.filter((c) => !c.disabled && takesAll(c, files)).map(describe);
+      const kinds = [...new Set(files.map((f) => f.type || 'unknown type'))].join(', ');
+      const one = usable.length === 1 ? usable[0] : null;
+      return {
+        error: `fast_upload: ${one ? `that file input (accept="${one.accept}"${files.length > 1 && !one.multiple ? ', one file only' : ''})` : `none of the ${usable.length} matching file inputs`} takes ${files.length > 1 ? 'these files' : 'this file'} (${kinds}); the site would refuse ${files.length > 1 ? 'them' : 'it'} as not supported.${elsewhere.length ? ' Use one of `fits` by ref.' : ' Open the site\'s menu for this kind of file (e.g. Photos & videos) first, then call fast_upload again.'}`,
+        code: 'accept_mismatch', inputs: usable.slice(0, 20).map(describe), ...(elsewhere.length ? { fits: elsewhere.slice(0, 20) } : {}),
+      };
+    }
+    usable = fit;
+    if (usable.length > 1 && usable.filter(specific).length === 1) usable = usable.filter(specific);
+  }
   if (usable.length > 1) {
     return { error: `fast_upload: ${usable.length} file inputs match; name one with ref (or a selector / match).`, code: 'ambiguous', inputs: usable.slice(0, 20).map(describe) };
   }
@@ -145,10 +169,10 @@ export async function uploadFiles({ tabId, files, selector, match, ref, frame } 
     target: { tabId: id, allFrames: true }, world: 'ISOLATED', func: fileInputsInFrame, args: ['list', { selector: selector || null }],
   });
   const frames = (listed || []).filter((r) => r && r.result).map((r) => ({ frameId: r.frameId, result: r.result }));
-  const p = pickInput(frames, { selector, match, ref, frame });
+  const clean = files.map((f) => ({ name: f.name, type: typeof f.type === 'string' && f.type ? f.type : 'application/octet-stream', data: f.data }));
+  const p = pickInput(frames, { selector, match, ref, frame }, clean);
   if (p.error) return p;
   const c = p.pick;
-  const clean = files.map((f) => ({ name: f.name, type: typeof f.type === 'string' && f.type ? f.type : 'application/octet-stream', data: f.data }));
   const [inj] = await chrome.scripting.executeScript({
     target: { tabId: id, frameIds: [c.frameId] }, world: 'ISOLATED', func: fileInputsInFrame,
     args: ['set', { n: c.n, files: clean, expect: { name: c.name, id: c.id } }],

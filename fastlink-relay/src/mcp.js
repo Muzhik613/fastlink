@@ -449,6 +449,45 @@ function checkFetch(args, rules, browser) {
 export const UPLOAD_MAX_FILES = 10;
 export const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 const B64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+// A file's MIME type from its first bytes, else its name; null when neither says. Sites check
+// File.type against their accept list (WhatsApp Web: "N files you tried adding are not
+// supported" for an MP4 typed application/octet-stream or by a wrong caller-given type, fb#47),
+// so the bytes win over whatever the caller sent.
+const EXT_TYPES = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif',
+  bmp: 'image/bmp', svg: 'image/svg+xml', avif: 'image/avif', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
+  '3gp': 'video/3gpp', mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav', pdf: 'application/pdf',
+  txt: 'text/plain', csv: 'text/csv', json: 'application/json', zip: 'application/zip',
+  doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+export function sniffType(name, b64) {
+  let b = [];
+  try { b = [...atob(String(b64).slice(0, 24))].map((c) => c.charCodeAt(0)); } catch { b = []; }
+  const at = (o, str) => [...str].every((ch, k) => b[o + k] === ch.charCodeAt(0));
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (at(0, '\x89PNG')) return 'image/png';
+  if (at(0, 'GIF8')) return 'image/gif';
+  if (at(0, 'RIFF') && at(8, 'WEBP')) return 'image/webp';
+  if (at(0, 'RIFF') && at(8, 'WAVE')) return 'audio/wav';
+  if (at(0, '%PDF')) return 'application/pdf';
+  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return 'video/webm';
+  if (at(4, 'ftyp')) {
+    const brand = String.fromCharCode(...b.slice(8, 12));
+    if (/^(heic|heix|heim|heis|hevc|hevx)$/.test(brand)) return 'image/heic';
+    if (brand === 'mif1' || brand === 'msf1') return /\.avif$/i.test(name) ? 'image/avif' : 'image/heif';
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+    if (brand === 'qt  ') return 'video/quicktime';
+    if (brand.startsWith('3gp') || brand.startsWith('3g2')) return 'video/3gpp';
+    if (brand === 'M4A ' || brand === 'M4B ') return 'audio/mp4';
+    return 'video/mp4';
+  }
+  const ext = (String(name).match(/\.([a-z0-9]+)$/i) || [])[1];
+  return (ext && EXT_TYPES[ext.toLowerCase()]) || null;
+}
+
 export function checkUpload(args) {
   const files = args?.files;
   if (!Array.isArray(files) || !files.length) return { error: 'fast_upload needs `files`: [{name, type, data (base64)}].' };
@@ -462,7 +501,8 @@ export function checkUpload(args) {
     if (!data || data.length % 4 !== 0 || !B64_RE.test(data)) return { error: `fast_upload: ${name} has no base64 \`data\`.` };
     total += data.length / 4 * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
     if (total > UPLOAD_MAX_BYTES) return { error: `fast_upload carries at most ${UPLOAD_MAX_BYTES / 1024 / 1024} MB per call.` };
-    const type = typeof f.type === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(f.type) ? f.type.toLowerCase() : 'application/octet-stream';
+    const given = typeof f.type === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(f.type) ? f.type.toLowerCase() : null;
+    const type = sniffType(name, data) || (given !== 'application/octet-stream' && given) || 'application/octet-stream';
     out.push({ name, type, data });
   }
   return { args: { ...args, files: out } };

@@ -407,7 +407,7 @@ test('fast_upload: paths are read from the upload folder only, sent as base64 fi
   const ok = await h.call('fast_upload', { paths: ['flyer.jpg'], match: 'photo' });
   assert.ok(!ok.isError, JSON.stringify(ok));
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].arguments.files, [{ name: 'flyer.jpg', type: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x01]).toString('base64') }]);
+  assert.deepEqual(calls[0].arguments.files, [{ name: 'flyer.jpg', data: Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x01]).toString('base64') }]);
   assert.equal(calls[0].arguments.match, 'photo');
   assert.equal(calls[0].arguments.paths, undefined);
 

@@ -66,3 +66,23 @@ test('fast_upload is not a batch step', async () => {
   assert.match(JSON.stringify(out), /fast_upload.*not allowed as a batch step/);
   assert.equal(a.sent.filter((m) => m.type === 'call' && m.action === 'fast_upload').length, 0);
 });
+
+// fb#47: the type a file reaches the page with comes from its bytes, then its name.
+test('sniffType / checkUpload: bytes win, then the name; never octet-stream for a known file', async () => {
+  const { sniffType, checkUpload } = await import('../src/mcp.js');
+  const ftyp = (brand) => Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftyp' + brand), Buffer.alloc(8)]).toString('base64');
+  assert.equal(sniffType('clip', ftyp('isom')), 'video/mp4');
+  assert.equal(sniffType('clip.mov', ftyp('qt  ')), 'video/quicktime');
+  assert.equal(sniffType('IMG.HEIC', ftyp('heic')), 'image/heic');
+  assert.equal(sniffType('x', Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString('base64')), 'image/jpeg');
+  assert.equal(sniffType('notes.txt', Buffer.from('hello').toString('base64')), 'text/plain');
+  assert.equal(sniffType('blob', Buffer.from('hello').toString('base64')), null);
+  const out = checkUpload({ files: [
+    { name: 'a.mp4', data: ftyp('mp42') },
+    { name: 'b.mp4', type: 'application/octet-stream', data: ftyp('isom') },
+    { name: 'c.mp4', type: 'image/jpeg', data: ftyp('avc1') },
+    { name: 'd.bin', type: 'application/x-thing', data: Buffer.from('zz').toString('base64') },
+    { name: 'e', data: Buffer.from('zz').toString('base64') },
+  ] });
+  assert.deepEqual(out.args.files.map((f) => f.type), ['video/mp4', 'video/mp4', 'video/mp4', 'application/x-thing', 'application/octet-stream']);
+});

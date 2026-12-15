@@ -1,7 +1,7 @@
 // fast_upload: picking the one file input, and setting files on it like a real pick.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pickInput, fileInputsInFrame } from '../src/actions/upload.js';
+import { pickInput, fileInputsInFrame, acceptFits } from '../src/actions/upload.js';
 
 const frame = (frameId, url, inputs, extra = {}) => ({ frameId, result: { url, inputs, ...extra } });
 const inp = (n, o = {}) => ({ n, name: '', id: '', accept: '', multiple: false, disabled: false, label: '', ...o });
@@ -80,12 +80,10 @@ test('set: files land on the input with input + change events, bytes intact', as
   assert.equal(Buffer.from(await el.files[0].arrayBuffer()).toString(), 'PNGDATA');
 });
 
-test('set: one-file input refuses several files; accept mismatch is flagged; a re-rendered input is refused', () => {
+test('set: one-file input refuses several files; a re-rendered input is refused', () => {
   const el = new FakeInput({ accept: '.jpg,image/png' });
   page([el]);
   assert.match(fileInputsInFrame('set', { n: 0, files: [{ name: 'a.png', type: 'image/png', data: b64('x') }, { name: 'b.png', type: 'image/png', data: b64('y') }] }).error, /takes one file/);
-  const r = fileInputsInFrame('set', { n: 0, files: [{ name: 'doc.pdf', type: 'application/pdf', data: b64('x') }] });
-  assert.match(r.acceptMismatch, /doc\.pdf/);
   assert.match(fileInputsInFrame('set', { n: 0, files: [{ name: 'a.jpg', type: 'image/jpeg', data: b64('x') }], expect: { name: 'other', id: '' } }).error, /changed/);
   assert.match(fileInputsInFrame('set', { n: 4, files: [{ name: 'a.jpg', type: 'image/jpeg', data: b64('x') }] }).error, /changed/);
 });
@@ -97,4 +95,43 @@ test('list: a selector on a non-file element is reported as such', () => {
   const r = fileInputsInFrame('list', { selector: '#name' });
   assert.deepEqual(r.nonFile, ['input[type=text]']);
   assert.equal(r.inputs[0].sel, false);
+});
+
+// fb#47: WhatsApp Web refused three MP4s ("3 files you tried adding are not supported").
+const WA = () => [frame(0, 'https://web.whatsapp.com/', [
+  inp(0, { accept: '*', multiple: true, label: 'Document' }),
+  inp(1, { accept: 'image/*,video/mp4,video/3gpp,video/quicktime', multiple: true, label: 'Photos & videos' }),
+  inp(2, { accept: 'image/*', label: 'New sticker' }),
+])];
+const MP4 = [{ name: 'a.mp4', type: 'video/mp4' }, { name: 'b.mp4', type: 'video/mp4' }, { name: 'c.mp4', type: 'video/mp4' }];
+
+test('acceptFits: types, wildcards, extensions, anything', () => {
+  assert.ok(acceptFits('image/*,video/mp4', { name: 'a.mp4', type: 'video/mp4' }));
+  assert.ok(!acceptFits('image/*', { name: 'a.mp4', type: 'video/mp4' }));
+  assert.ok(!acceptFits('image/*,video/mp4', { name: 'a.mp4', type: 'application/octet-stream' }));
+  assert.ok(acceptFits('.MP4', { name: 'A.mp4', type: '' }));
+  assert.ok(acceptFits('*', { name: 'x', type: 'application/octet-stream' }));
+  assert.ok(acceptFits('', { name: 'x', type: '' }));
+});
+
+test('files narrow the choice: videos go to Photos & videos, not Document or the sticker input', () => {
+  assert.equal(pickInput(WA(), {}, MP4).pick.n, 1);
+  assert.equal(pickInput(WA(), { match: 'image/' }, MP4).pick.n, 1, 'image/ matched 2 inputs; only one takes video');
+  const jpg = [{ name: 'a.jpg', type: 'image/jpeg' }, { name: 'b.jpg', type: 'image/jpeg' }];
+  assert.equal(pickInput(WA(), {}, jpg).pick.n, 1, 'several images: the sticker input takes one file only');
+  assert.equal(pickInput(WA(), {}, [{ name: 'r.pdf', type: 'application/pdf' }]).pick.n, 0);
+});
+
+test('a named input that refuses the files is not used: accept_mismatch names the inputs that fit', () => {
+  const r = pickInput(WA(), { ref: '0:2' }, MP4);
+  assert.equal(r.code, 'accept_mismatch');
+  assert.match(r.error, /accept="image\/\*"/);
+  assert.deepEqual(r.fits.map((i) => i.ref), ['0:0', '0:1']);
+  const octet = pickInput(WA(), { ref: '0:1' }, [{ name: 'v', type: 'application/octet-stream' }]);
+  assert.equal(octet.code, 'accept_mismatch');
+  assert.match(octet.error, /application\/octet-stream/);
+  const none = pickInput([frame(0, 'https://a.test/', [inp(0, { accept: 'image/*' })])], {}, MP4);
+  assert.equal(none.code, 'accept_mismatch');
+  assert.equal(none.fits, undefined);
+  assert.match(none.error, /Photos & videos/);
 });
