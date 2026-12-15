@@ -6,13 +6,18 @@
 // (image/*, one file). Its own MAIN-world change handler checks each File.type against the
 // input's list, the way WA does, and says "N files you tried adding are not supported".
 // Files go through the relay's checkUpload (the real typing), then the real extension.
+// fb#48: a 50 MB H.264 MP4 goes through the relay's real staging (uploadPart in 6 MB parts,
+// resolveStaged, stageRequest behind a device-token /upload), the extension downloads it and
+// hands it to the page in pieces; the page hashes the File it got.
 import { createRequire } from 'node:module';
 import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { checkUpload } from '../../fastlink-relay/src/mcp.js';
+import { createHash } from 'node:crypto';
+import { checkUpload, uploadPart, resolveStaged, stageRequest, UPLOAD_PART_MAX_BYTES } from '../../fastlink-relay/src/upload.js';
+import { fakeStorage } from '../../fastlink-relay/test/helpers.mjs';
 const require = createRequire(new URL('../../fastlink-relay/package.json', import.meta.url));
 const { WebSocketServer } = require('ws');
 
@@ -31,15 +36,28 @@ const WA = `<!doctype html><html><body><h1>Chat</h1>
 <script>
 const ok = (accept, f) => accept === '*' || accept.split(',').some((a) => a.endsWith('/*') ? f.type.startsWith(a.slice(0, -1)) : f.type === a);
 window.got = [];
-for (const el of document.querySelectorAll('input[type=file]')) el.addEventListener('change', () => {
+const hex = async (f) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map((b) => b.toString(16).padStart(2, '0')).join('');
+for (const el of document.querySelectorAll('input[type=file]')) el.addEventListener('change', async () => {
   const files = [...el.files];
   const bad = files.filter((f) => !ok(el.accept, f));
-  window.got.push({ input: el.previousElementSibling.textContent, types: files.map((f) => f.type), bad: bad.length });
+  window.got.push({ input: el.previousElementSibling.textContent, types: files.map((f) => f.type), sizes: files.map((f) => f.size), sha: await Promise.all(files.map(hex)), bad: bad.length });
   document.getElementById('out').textContent = bad.length ? bad.length + ' files you tried adding are not supported' : 'preview ' + files.length;
 });
 </script></body></html>`;
 
-const srv = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(WA); });
+// The relay's staging, run for real on a fake DO storage; /upload checks the device token.
+const stageRelay = { ctx: { storage: fakeStorage() } };
+const uploadHits = [];
+const srv = http.createServer(async (req, res) => {
+  if (req.url.startsWith('/upload')) {
+    uploadHits.push(req.headers.authorization || '');
+    if (req.headers.authorization !== 'Bearer tok') { res.writeHead(401); return res.end(); }
+    const r = await stageRequest(stageRelay, new Request('http://x/__stage?id=' + new URL(req.url, 'http://x').searchParams.get('stage')));
+    res.writeHead(r.status, { 'content-type': 'application/octet-stream' });
+    return res.end(Buffer.from(await r.arrayBuffer()));
+  }
+  res.writeHead(200, { 'content-type': 'text/html' }); res.end(WA);
+});
 const wss = new WebSocketServer({ noServer: true });
 srv.on('upgrade', (req, sock, head) => wss.handleUpgrade(req, sock, head, (ws) => wss.emit('connection', ws, req)));
 srv.listen(PORT);
@@ -106,6 +124,8 @@ try {
   const pt = (await send('Target.getTargets')).result.targetInfos.find((x) => x.type === 'page' && x.url.includes('/wa'));
   const ps = (await send('Target.attachToTarget', { targetId: pt.targetId, flatten: true })).result.sessionId;
   const page = async () => (await ev('({ got: window.got, out: document.getElementById("out").textContent })', ps)).result.result.value;
+  // the page's change handler hashes what it got (async): wait for its report
+  const pageAfter = async () => { for (let i = 0; i < 200; i++) { const v = await page(); if (v.got.length) return v; await sleep(50); } return page(); };
   const reset = () => ev('window.got = []; document.getElementById("out").textContent = ""; 1', ps);
 
   // 1. the relay types MP4s as video/mp4 whatever the caller sent (none, octet-stream, wrong)
@@ -114,7 +134,7 @@ try {
 
   // 2. no selector: of three inputs, Photos & videos is the one picked; the page accepts all 3
   let r = await call('fast_upload', { tabId, files: ty });
-  let p = await page();
+  let p = await pageAfter();
   check('no selector: Photos & videos picked, page accepts the 3 videos',
     r.result?.input?.label === 'Photos & videos' && p.got.length === 1 && p.got[0].bad === 0 && p.got[0].types.join() === 'video/mp4,video/mp4,video/mp4' && p.out === 'preview 3',
     JSON.stringify([r.result || r.error, p]));
@@ -139,8 +159,30 @@ try {
   // 5. images: several JPEGs still go to Photos & videos (the sticker input takes one file)
   const jpgs = typed([1, 2].map((n) => media(`p${n}.jpg`, ['-f', 'lavfi', '-i', 'testsrc=s=64x64', '-frames:v', '1'])));
   r = await call('fast_upload', { tabId, files: jpgs });
-  p = await page();
+  p = await pageAfter();
   check('two JPEGs: Photos & videos, accepted', r.result?.input?.label === 'Photos & videos' && p.out === 'preview 2', JSON.stringify([r.result || r, p]));
+  await reset();
+
+  // 6. fb#48: a 50 MB phone video at full quality, staged on the relay and downloaded
+  const big = media('big.mp4', ['-f', 'lavfi', '-i', 'testsrc2=d=40:s=1280x720:r=30', '-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0', '-pix_fmt', 'yuv420p', '-fs', String(52 * 1024 * 1024)]);
+  const bytes = Buffer.from(big.data, 'base64');
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  let stage = null;
+  for (let off = 0; off < bytes.length; off += UPLOAD_PART_MAX_BYTES) {
+    const part = bytes.subarray(off, off + UPLOAD_PART_MAX_BYTES).toString('base64');
+    const a = await uploadPart(stageRelay, stage ? { stage, offset: off, data: part } : { name: 'big.mp4', size: bytes.length, data: part });
+    if (a.error) throw new Error(a.error);
+    stage = a.stage;
+  }
+  const st = await resolveStaged(stageRelay, checkUpload({ files: [{ name: 'big.mp4', stage }] }).args);
+  const t0 = Date.now();
+  r = await call('fast_upload', { tabId, files: st.args.files }, 120000);
+  const ms = Date.now() - t0;
+  p = await pageAfter();
+  log(`50 MB: ${(bytes.length / 1048576).toFixed(1)} MB, fast_upload ${ms} ms`);
+  check('50 MB MP4: staged, downloaded with the device token, page gets the exact bytes as video/mp4 on Photos & videos',
+    bytes.length >= 50 * 1024 * 1024 && r.result?.input?.label === 'Photos & videos' && p.got[0]?.types[0] === 'video/mp4' && p.got[0]?.sizes[0] === bytes.length && p.got[0]?.sha[0] === sha && uploadHits.at(-1) === 'Bearer tok',
+    JSON.stringify([r.result || r, { ...p.got[0], sha: p.got[0]?.sha?.[0]?.slice(0, 12) }, sha.slice(0, 12), bytes.length, uploadHits]));
 } catch (e) {
   check('rig', false, e.stack || e);
 } finally {

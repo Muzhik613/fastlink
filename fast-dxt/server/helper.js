@@ -16,7 +16,7 @@ import { createRelayClient } from './relayClient.js';
 import { PAIR_URL } from './agentFile.js';
 import { withUploadPaths, uploadArgs } from './upload.js';
 
-export const HELPER_VERSION = '2.0.5';
+export const HELPER_VERSION = '2.0.6';
 // the relay's notification that ends this session (fastlink-relay src/mcp.js)
 export const SESSION_END_METHOD = 'notifications/fastlink/session_end';
 export const CLIENT_NAME = `fastlink-helper@${hostname()}`;
@@ -206,7 +206,10 @@ export function createHelper({ loadAgent, pairCommand, lastBrowserStore = { get:
     // fast_upload names files on this machine (`paths`); they are read here, from the upload folder only.
     let callArgs = args;
     if (name === 'fast_upload') {
-      const u = uploadArgs(args);
+      let u;
+      try {
+        u = await uploadArgs(args, async (a) => resultJson(await relay.request('tools/call', { name: 'fast_upload_part', arguments: a })));
+      } catch (e) { u = { error: e.message }; }
       if (u.error) return errorText(`Error: ${u.error}`);
       callArgs = u.args;
     }

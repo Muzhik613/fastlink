@@ -10,7 +10,9 @@ import { homedir } from 'node:os';
 import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 
 export const UPLOAD_MAX_FILES = 10;
-export const UPLOAD_MAX_BYTES = 10 * 1024 * 1024; // all files together
+export const UPLOAD_MAX_BYTES = 100 * 1024 * 1024; // all files together (the relay's cap)
+export const UPLOAD_INLINE_MAX_BYTES = 10 * 1024 * 1024; // sealed calls carry files inline
+const PART = 6 * 1024 * 1024; // the relay's fast_upload_part cap
 
 export function uploadDir() {
   return resolve(process.env.FASTLINK_UPLOAD_DIR || join(homedir(), '.fastlink', 'uploads'));
@@ -56,7 +58,7 @@ export function readUploads(paths, dir = uploadDir()) {
         if (n <= 0) break;
         off += n;
       }
-      files.push({ name: basename(real), size: off, data: buf.subarray(0, off).toString('base64') });
+      files.push({ name: basename(real), size: off, bytes: buf.subarray(0, off) });
     } catch (e) {
       return { error: `Can't read ${p}: ${e.message}` };
     } finally {
@@ -88,10 +90,31 @@ export function withUploadPaths(tool) {
   };
 }
 
-// A local fast_upload call's arguments for the relay: `paths` read into `files`.
-export function uploadArgs(args) {
+// A local fast_upload call's arguments for the relay: `paths` read, then each file sent in
+// parts (fast_upload_part, ≤ 6 MB each) and named by its stage — so a phone video goes at full
+// quality, up to 100 MB (fb#48). `part(args)` sends one part and resolves with the relay's
+// answer object. Without `part` (a sealed call), files ride inline, ≤ 10 MB in all.
+export async function uploadArgs(args, part = null) {
   const { paths, files: _ignored, ...rest } = args;
   const r = readUploads(paths);
   if (r.error) return r;
-  return { args: { ...rest, files: r.files.map(({ name, data }) => ({ name, data })) } };
+  if (!part) {
+    const total = r.files.reduce((n, f) => n + f.size, 0);
+    if (total > UPLOAD_INLINE_MAX_BYTES) return { error: `This browser is sealed: its uploads ride inside the call, at most ${mb(UPLOAD_INLINE_MAX_BYTES)} MB in all (these are ${mb(total)} MB).` };
+    return { args: { ...rest, files: r.files.map(({ name, bytes }) => ({ name, data: bytes.toString('base64') })) } };
+  }
+  const files = [];
+  for (const f of r.files) {
+    if (!f.size) return { error: `${f.name} is empty.` };
+    let stage = null;
+    for (let off = 0; off < f.size; off += PART) {
+      const a = await part(stage
+        ? { stage, offset: off, data: f.bytes.subarray(off, off + PART).toString('base64') }
+        : { name: f.name, size: f.size, data: f.bytes.subarray(0, PART).toString('base64') });
+      if (!a || a.error) return { error: a?.error || `the relay did not take ${f.name}` };
+      stage = a.stage;
+    }
+    files.push({ name: f.name, stage });
+  }
+  return { args: { ...rest, files } };
 }

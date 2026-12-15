@@ -22,6 +22,9 @@ import { resolveTraceSession, startTraceSession, recordTiming, traceClient } fro
 import { sanitizeDeviceName, getUserEmail, insertFeedback } from './db.js';
 import { SEALED_ACTION } from './userRelay.js';
 import { watchCreate, watchRead, watchStop } from './watch.js';
+import { checkUpload, resolveStaged, uploadPart, dropStages, UPLOAD_PART_TOOL } from './upload.js';
+
+const UPLOAD_TIMEOUT_MS = 180_000;
 
 // Guidance the client sees in the initialize result — steers it toward the FAST
 // tools instead of its default "screenshot + read it myself" instinct.
@@ -220,7 +223,7 @@ const MUTATING_TOOLS = new Set([
 ]);
 
 // Diagnostic/orchestration tools that may NOT appear as a batch/macro step.
-// fast_upload carries file contents (up to 10 MB): one call of its own, never a batch step.
+// fast_upload carries file contents (up to 100 MB): one call of its own, never a batch step.
 // Watches live past the call (an event stream, src/watch.js): never batch steps either.
 const DIAGNOSTIC_ONLY = new Set(['fast_status', 'fast_feedback', 'fast_batch', 'fast_handoff', 'fast_handoff_wait', 'fast_handoff_cancel', 'fast_update', 'fast_fetch', 'fast_evaluate', 'fast_upload', 'fast_watch', 'fast_capture', 'fast_watch_read', 'fast_watch_stop']);
 
@@ -444,71 +447,8 @@ function checkFetch(args, rules, browser) {
   return { args: { tabId: args.tabId, url: u.href, method, headers, ...(body !== undefined ? { body } : {}), pageOrigins } };
 }
 
-// fast_upload: the files a call carries, checked before anything is sent to the browser.
-// 10 MB in all keeps the base64 frame under the 16 MB socket cap.
-export const UPLOAD_MAX_FILES = 10;
-export const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
-const B64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
-// A file's MIME type from its first bytes, else its name; null when neither says. Sites check
-// File.type against their accept list (WhatsApp Web: "N files you tried adding are not
-// supported" for an MP4 typed application/octet-stream or by a wrong caller-given type, fb#47),
-// so the bytes win over whatever the caller sent.
-const EXT_TYPES = {
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif',
-  bmp: 'image/bmp', svg: 'image/svg+xml', avif: 'image/avif', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
-  '3gp': 'video/3gpp', mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav', pdf: 'application/pdf',
-  txt: 'text/plain', csv: 'text/csv', json: 'application/json', zip: 'application/zip',
-  doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-};
-export function sniffType(name, b64) {
-  let b = [];
-  try { b = [...atob(String(b64).slice(0, 24))].map((c) => c.charCodeAt(0)); } catch { b = []; }
-  const at = (o, str) => [...str].every((ch, k) => b[o + k] === ch.charCodeAt(0));
-  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
-  if (at(0, '\x89PNG')) return 'image/png';
-  if (at(0, 'GIF8')) return 'image/gif';
-  if (at(0, 'RIFF') && at(8, 'WEBP')) return 'image/webp';
-  if (at(0, 'RIFF') && at(8, 'WAVE')) return 'audio/wav';
-  if (at(0, '%PDF')) return 'application/pdf';
-  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return 'video/webm';
-  if (at(4, 'ftyp')) {
-    const brand = String.fromCharCode(...b.slice(8, 12));
-    if (/^(heic|heix|heim|heis|hevc|hevx)$/.test(brand)) return 'image/heic';
-    if (brand === 'mif1' || brand === 'msf1') return /\.avif$/i.test(name) ? 'image/avif' : 'image/heif';
-    if (brand === 'avif' || brand === 'avis') return 'image/avif';
-    if (brand === 'qt  ') return 'video/quicktime';
-    if (brand.startsWith('3gp') || brand.startsWith('3g2')) return 'video/3gpp';
-    if (brand === 'M4A ' || brand === 'M4B ') return 'audio/mp4';
-    return 'video/mp4';
-  }
-  const ext = (String(name).match(/\.([a-z0-9]+)$/i) || [])[1];
-  return (ext && EXT_TYPES[ext.toLowerCase()]) || null;
-}
-
-export function checkUpload(args) {
-  const files = args?.files;
-  if (!Array.isArray(files) || !files.length) return { error: 'fast_upload needs `files`: [{name, type, data (base64)}].' };
-  if (files.length > UPLOAD_MAX_FILES) return { error: `fast_upload takes at most ${UPLOAD_MAX_FILES} files per call (got ${files.length}).` };
-  let total = 0;
-  const out = [];
-  for (const f of files) {
-    const name = typeof f?.name === 'string' ? f.name.trim() : '';
-    if (!name || name.length > 255 || /[\\/\u0000]/.test(name)) return { error: `fast_upload: bad file name ${JSON.stringify(f?.name ?? null)} (a plain name like "flyer.jpg").` };
-    const data = typeof f.data === 'string' ? f.data.replace(/\s+/g, '') : '';
-    if (!data || data.length % 4 !== 0 || !B64_RE.test(data)) return { error: `fast_upload: ${name} has no base64 \`data\`.` };
-    total += data.length / 4 * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
-    if (total > UPLOAD_MAX_BYTES) return { error: `fast_upload carries at most ${UPLOAD_MAX_BYTES / 1024 / 1024} MB per call.` };
-    const given = typeof f.type === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(f.type) ? f.type.toLowerCase() : null;
-    const type = sniffType(name, data) || (given !== 'application/octet-stream' && given) || 'application/octet-stream';
-    out.push({ name, type, data });
-  }
-  return { args: { ...args, files: out } };
-}
-
-const NO_BROWSER_TOOLS = new Set(['fast_status', 'fast_feedback', 'fast_profile', 'fast_handoff_wait', 'fast_handoff_cancel', 'fast_watch_read', 'fast_watch_stop']);
+const NO_BROWSER_TOOLS = new Set([UPLOAD_PART_TOOL, 'fast_status', 'fast_feedback', 'fast_profile', 'fast_handoff_wait', 'fast_handoff_cancel', 'fast_watch_read', 'fast_watch_stop']);
 
 async function dispatchTool(params, relay, trace) {
   const name = params?.name;
@@ -546,6 +486,9 @@ async function dispatchTool(params, relay, trace) {
   // answers it locally) and the relay keeps no per-chat state. A connector that still
   // calls it (a tool list cached from before 11-06) gets a clear answer, not a routing error.
   if (name === 'fast_profile') return textResult(await profileOnRelay(relay, args, browser));
+  // A part of a big fast_upload file (the Claude Code helper sends files in parts): stored in
+  // this user's DO until the fast_upload that names it ends (src/upload.js). Never listed.
+  if (name === UPLOAD_PART_TOOL) return textResult(await uploadPart(relay, args));
   // Only the relay's own tools are forwarded; anything else is refused by name.
   if (name === SEALED_ACTION) return textResult(await sealedCall(relay, args, browser, lastBrowser, trace));
   if (!KNOWN_TOOLS.has(name) && name !== 'fast_evaluate') return textResult({ error: `Unknown FastLink tool "${name}". Tools: ${[...KNOWN_TOOLS].join(', ')}.`, unknownTool: true });
@@ -671,8 +614,10 @@ async function dispatchTool(params, relay, trace) {
 
   if (name === 'fast_upload') {
     const chk = checkUpload(args);
-    if (chk.error) return textResult(chk);
-    args = chk.args;
+    if (chk.error) { await dropStages(relay, args.files); return textResult(chk); }
+    const st = await resolveStaged(relay, chk.args);
+    if (st.error) { await dropStages(relay, chk.args.files); return textResult(st); }
+    args = st.args;
   }
 
   // Human hand-off: a link for the user's phone; the relay serves it (src/handoff.js).
@@ -690,7 +635,9 @@ async function dispatchTool(params, relay, trace) {
   // Everything else: one straight passthrough to the extension (tabId included),
   // pinned to the origin the gates just approved (the extension refuses if the
   // tab moved to another site in between).
-  const payload = await relay.callExtension(name, withExpectOrigin(relay, name, args, target), undefined, target);
+  // A staged upload is downloaded by the browser and handed to the page in pieces: up to 100 MB.
+  const payload = await relay.callExtension(name, withExpectOrigin(relay, name, args, target), name === 'fast_upload' ? UPLOAD_TIMEOUT_MS : undefined, target);
+  if (name === 'fast_upload') await dropStages(relay, args.files);
   relay.audit(name, args, !(payload && typeof payload === 'object' && 'error' in payload), target); // best-effort, fire-and-forget
 
   // Tool-level errors come back as resolved payloads with `error` set (+ extras

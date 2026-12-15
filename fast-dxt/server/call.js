@@ -118,14 +118,15 @@ export async function connect({ browser = null, client = 'script', timeoutMs = D
   }
 
   async function call(name, args = {}, { timeoutMs: ms = timeoutMs } = {}) {
-    // fast_upload {paths}: files from this machine's upload folder (upload.js), sent as contents.
+    const target = args.browser ?? browser;
+    const keys = RELAY_NATIVE.has(name) ? null : await keysFor(target);
+    // fast_upload {paths}: files from this machine's upload folder (upload.js), sent to the
+    // relay in parts first; a sealed browser's ride inline (≤ 10 MB).
     if (name === 'fast_upload') {
-      const u = uploadArgs(args);
+      const u = await uploadArgs(args, keys ? null : async (a) => (await send('fast_upload_part', a, ms)).body);
       if (u.error) return { error: u.error, browser: null };
       args = u.args;
     }
-    const target = args.browser ?? browser;
-    const keys = RELAY_NATIVE.has(name) ? null : await keysFor(target);
     if (keys) return sealedCall(name, args, ms, target, keys);
     const a = browser && args.browser == null ? { ...args, browser } : args;
     const { r, body, content, served } = await send(name, a, ms);

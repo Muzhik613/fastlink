@@ -43,6 +43,7 @@ const TOOLS = [
 ];
 const txt = (o) => ({ content: [{ type: 'text', text: JSON.stringify(o) }] });
 
+const staged = new Map();   // fast_upload_part stage id -> bytes so far
 let pageText = '';          // what the fake browser's fast_text reads
 let oldExtension = false;  // a browser whose fast_text ignores offset
 const WINDOW = 5;
@@ -53,6 +54,11 @@ function toolResult(name, args) {
     return txt({ truncated: end < pageText.length, ...(end < pageText.length ? { next: end } : {}), text: pageText.slice(off, end), offset: off, length: pageText.length, kind: 'innerText', from: args.selector || 'body', tabId: 7 });
   }
   if (name === 'fast_status') return txt({ browsers: BROWSERS, routedBrowser: args.browser || args.lastBrowser || 'home' });
+  if (name === 'fast_upload_part') {   // the relay's staging: a stage id per file, bytes kept for the test
+    const id = args.stage || `st-${args.name}`;
+    staged.set(id, Buffer.concat([staged.get(id) || Buffer.alloc(0), Buffer.from(args.data, 'base64')]));
+    return txt({ stage: id, received: staged.get(id).length });
+  }
   if (args.tabId != null && !liveTabs.has(args.tabId)) return txt({ error: `No tab with id: ${args.tabId}.` });
   if (name === 'fast_tab') { const id = nextTab++; liveTabs.add(id); return txt({ tabId: id, url: args.url }); }
   if (name === 'fast_nav') return txt({ tabId: args.tabId ?? 7, url: args.url });
@@ -388,7 +394,7 @@ test('fast_text saveTo: a relative path or an old extension fails clearly and le
   assert.deepEqual(readdirSync(tmp).filter((f) => f.includes('.part-')), []);
 });
 
-test('fast_upload: paths are read from the upload folder only, sent as base64 files', async (t) => {
+test('fast_upload: paths are read from the upload folder only, sent to the relay in parts', async (t) => {
   const dir = join(tmp, 'uploads');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'flyer.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x01]));
@@ -403,13 +409,23 @@ test('fast_upload: paths are read from the upload folder only, sent as base64 fi
   assert.deepEqual(listed.inputSchema.required, ['paths']);
   assert.match(listed.inputSchema.properties.paths.description, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 
+  // a 13 MB video goes in 6 MB parts (fb#48), then fast_upload names the stages
+  const video = Buffer.alloc(13 * 1024 * 1024, 3);
+  writeFileSync(join(dir, 'clip.mp4'), video);
   calls.length = 0;
-  const ok = await h.call('fast_upload', { paths: ['flyer.jpg'], match: 'photo' });
+  const ok = await h.call('fast_upload', { paths: ['flyer.jpg', 'clip.mp4'], match: 'photo' });
   assert.ok(!ok.isError, JSON.stringify(ok));
-  assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].arguments.files, [{ name: 'flyer.jpg', data: Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x01]).toString('base64') }]);
-  assert.equal(calls[0].arguments.match, 'photo');
-  assert.equal(calls[0].arguments.paths, undefined);
+  const parts = calls.filter((c) => c.name === 'fast_upload_part');
+  assert.deepEqual(parts.map((c) => [c.arguments.name ?? null, c.arguments.offset ?? null]),
+    [['flyer.jpg', null], ['clip.mp4', null], [null, 6 * 1024 * 1024], [null, 12 * 1024 * 1024]]);
+  assert.equal(parts[1].arguments.size, video.length);
+  const up = calls.filter((c) => c.name === 'fast_upload');
+  assert.equal(up.length, 1);
+  assert.deepEqual(up[0].arguments.files, [{ name: 'flyer.jpg', stage: 'st-flyer.jpg' }, { name: 'clip.mp4', stage: 'st-clip.mp4' }]);
+  assert.ok(staged.get('st-clip.mp4').equals(video), 'the parts add up to the file');
+  assert.ok(staged.get('st-flyer.jpg').equals(Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x01])));
+  assert.equal(up[0].arguments.match, 'photo');
+  assert.equal(up[0].arguments.paths, undefined);
 
   calls.length = 0;
   for (const bad of [[join(tmp, 'secret.txt')], ['../secret.txt'], ['link.txt'], ['missing.png'], []]) {

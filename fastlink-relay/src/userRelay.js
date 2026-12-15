@@ -29,6 +29,7 @@
 // See SPEC.md §3d.
 
 import { handoffRequest } from './handoff.js';
+import { stageRequest } from './upload.js';
 import { watchIngest, watchReconcile } from './watch.js';
 import { DurableObject } from 'cloudflare:workers';
 import { handleMcpRequest } from './mcp.js';
@@ -124,6 +125,8 @@ export const supportsTabId = (v) => versionAtLeast(v, TABID_MIN_VERSION);
 export const SHEET_MIN_VERSION = '0.4.36';
 // fast_watch {notifications:true} (a notify watch) from this version on.
 export const NOTIFY_WATCH_MIN_VERSION = '0.4.46';
+// fast_upload with staged files (downloaded by the browser over HTTPS) from this version on.
+export const STAGED_UPLOAD_MIN_VERSION = '0.4.65';
 export const ACTION_MIN_VERSION = { fast_upload: '0.4.31', fast_watch: '0.4.33', fast_capture: '0.4.33', fast_watch_stop: '0.4.33' };
 
 export class UserRelay extends DurableObject {
@@ -181,6 +184,8 @@ export class UserRelay extends DurableObject {
     if (url.pathname === '/__mcp') return handleMcpRequest(request, this);
     // Hand-off phone page calls: reached only via the worker's /h/<token>, which proved the token.
     if (url.pathname === '/__handoff') return handoffRequest(this, request);
+    // A staged fast_upload file: reached only via auth.js's device-token-authed /upload.
+    if (url.pathname === '/__stage') return stageRequest(this, request);
     if (url.pathname === '/__revoke') return this.#revokeDevice(request);
     // Named-browser management for the extension options page. Reached only via
     // auth.js's device-token-authed /devices, which resolves the token to THIS
@@ -673,7 +678,9 @@ export class UserRelay extends DurableObject {
     if (rest.targetId != null && !versionAtLeast(extVersion(ws), SHEET_MIN_VERSION)) {
       return Promise.resolve({ error: `Browser "${target.name || '?'}" runs FastLink ${extVersion(ws) || 'an unknown version'}, which can't act on a sheet (targetId needs ${SHEET_MIN_VERSION}). Update it (fast_update), then retry.`, extensionTooOld: true });
     }
-    const minV = action === 'fast_watch' && rest.notifications === true ? NOTIFY_WATCH_MIN_VERSION : ACTION_MIN_VERSION[action];
+    const minV = action === 'fast_watch' && rest.notifications === true ? NOTIFY_WATCH_MIN_VERSION
+      : action === 'fast_upload' && Array.isArray(rest.files) && rest.files.some((f) => f && f.stage) ? STAGED_UPLOAD_MIN_VERSION
+        : ACTION_MIN_VERSION[action];
     if (minV && !versionAtLeast(extVersion(ws), minV)) {
       return Promise.resolve({
         error: `Browser "${target.name || '?'}" runs FastLink ${extVersion(ws) || 'an unknown version'}, which has no ${action} (needs ${minV} or newer). Update it (fast_update), then retry.`,

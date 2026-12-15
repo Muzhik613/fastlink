@@ -65,27 +65,39 @@ function page(inputs) {
   globalThis.DataTransfer = FakeDataTransfer;
 }
 const b64 = (s) => Buffer.from(s).toString('base64');
+// put each file's bytes (in two pieces), then name them by key, as uploadFiles does
+let kseq = 0;
+const staged = (files) => files.map((f) => {
+  const key = 'k' + (++kseq), raw = Buffer.from(f.data, 'base64'), cut = raw.length >> 1;
+  fileInputsInFrame('put', { key, b64: raw.subarray(0, cut).toString('base64') });
+  fileInputsInFrame('put', { key, b64: raw.subarray(cut).toString('base64') });
+  return { name: f.name, type: f.type, key };
+});
 
 test('set: files land on the input with input + change events, bytes intact', async () => {
   const el = new FakeInput({ id: 'up', accept: 'image/*', multiple: true });
   page([el]);
   const list = fileInputsInFrame('list', {});
   assert.deepEqual(list.inputs.map((i) => [i.n, i.id, i.accept, i.multiple]), [[0, 'up', 'image/*', true]]);
-  const r = fileInputsInFrame('set', { n: 0, files: [{ name: 'a.png', type: 'image/png', data: b64('PNGDATA') }, { name: 'b.jpg', type: 'image/jpeg', data: b64('JPG') }], expect: { name: '', id: 'up' } });
+  const files = staged([{ name: 'a.png', type: 'image/png', data: b64('PNGDATA') }, { name: 'b.jpg', type: 'image/jpeg', data: b64('JPG') }]);
+  const r = fileInputsInFrame('set', { n: 0, files, expect: { name: '', id: 'up' } });
   assert.equal(r.filesOnInput, 2);
-  assert.equal(r.acceptMismatch, undefined);
+  assert.equal(globalThis.__fastlinkUpload.size, 0, 'pieces dropped once set');
   assert.deepEqual(el.events, [{ type: 'input', bubbles: true }, { type: 'change', bubbles: true }]);
   assert.equal(el.files[0].name, 'a.png');
   assert.equal(el.files[0].type, 'image/png');
   assert.equal(Buffer.from(await el.files[0].arrayBuffer()).toString(), 'PNGDATA');
 });
 
-test('set: one-file input refuses several files; a re-rendered input is refused', () => {
+test('set: one-file input refuses several files; a re-rendered input or lost pieces are refused', () => {
   const el = new FakeInput({ accept: '.jpg,image/png' });
   page([el]);
-  assert.match(fileInputsInFrame('set', { n: 0, files: [{ name: 'a.png', type: 'image/png', data: b64('x') }, { name: 'b.png', type: 'image/png', data: b64('y') }] }).error, /takes one file/);
-  assert.match(fileInputsInFrame('set', { n: 0, files: [{ name: 'a.jpg', type: 'image/jpeg', data: b64('x') }], expect: { name: 'other', id: '' } }).error, /changed/);
-  assert.match(fileInputsInFrame('set', { n: 4, files: [{ name: 'a.jpg', type: 'image/jpeg', data: b64('x') }] }).error, /changed/);
+  const one = () => staged([{ name: 'a.jpg', type: 'image/jpeg', data: b64('x') }]);
+  assert.match(fileInputsInFrame('set', { n: 0, files: staged([{ name: 'a.png', type: 'image/png', data: b64('x') }, { name: 'b.png', type: 'image/png', data: b64('y') }]) }).error, /takes one file/);
+  assert.match(fileInputsInFrame('set', { n: 0, files: one(), expect: { name: 'other', id: '' } }).error, /changed/);
+  assert.match(fileInputsInFrame('set', { n: 4, files: one() }).error, /changed/);
+  assert.match(fileInputsInFrame('set', { n: 0, files: [{ name: 'a.jpg', type: 'image/jpeg', key: 'never-put' }] }).error, /did not reach the page/);
+  assert.equal(globalThis.__fastlinkUpload.size, 0, 'a refused set drops its pieces too');
 });
 
 test('list: a selector on a non-file element is reported as such', () => {

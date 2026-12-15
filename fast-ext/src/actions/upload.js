@@ -2,20 +2,26 @@
 // input.files = the files, then `input` and `change` events. No OS dialog, no focus, no
 // CDP, so it works in a background tab and with the screen locked.
 //
-// Two passes over the tab's frames (ISOLATED world: the page can't fake what is read):
+// Passes over the tab's frames (ISOLATED world: the page can't fake what is read):
 //   1. list  — every frame lists its file inputs (hidden ones and open shadow roots too),
 //              no file data sent; the service worker picks ONE input (pickInput).
-//   2. set   — only the chosen frame gets the files and sets them on that input.
-// The files come in the call (the relay checked them; the Claude Code helper reads them
-// from its upload folder). Nothing here reads from disk.
+//   2. put   — only the chosen frame gets the files' bytes, in pieces of ≤ 4 MB (a script
+//              call's arguments can't carry 100 MB), kept in that frame's isolated world.
+//   3. set   — the pieces become Files on that input; the pieces are dropped.
+// A file comes in the call (inline base64, ≤ 10 MB in all) or staged on the relay (up to
+// 100 MB, fb#48): downloaded here from <relay>/upload with this browser's device token.
+// Nothing here reads from disk.
 import { getInjectableTab } from '../util.js';
 
 export const UPLOAD_MAX_FILES = 10;
-export const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+export const UPLOAD_MAX_BYTES = 100 * 1024 * 1024;
+const PIECE = 4 * 1024 * 1024;
 
 // Runs in a frame (ISOLATED world). Self-contained: chrome.scripting serializes it.
 //   op 'list': { url, inputs: [{n, name, id, accept, multiple, disabled, label}], nonFile? }
-//   op 'set':  sets `files` on file input #n (document order, as listed) → result or {error}
+//   op 'put':  appends a base64 piece to the bytes kept for `key` → {ok}
+//   op 'set':  sets `files` [{name, type, key}] on file input #n (document order, as listed),
+//              built from the kept pieces → result or {error}; op 'drop' forgets keys
 export function fileInputsInFrame(op, opts) {
   const all = [];
   const walk = (root) => {
@@ -51,23 +57,29 @@ export function fileInputsInFrame(op, opts) {
     }));
     return { url: location.href, inputs, ...(nonFile.length ? { nonFile } : {}) };
   }
+  const store = (globalThis.__fastlinkUpload ||= new Map());
+  if (op === 'put') {
+    const b64 = opts.b64;
+    const bytes = typeof Uint8Array.fromBase64 === 'function' ? Uint8Array.fromBase64(b64) : Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    if (!store.has(opts.key)) store.set(opts.key, []);
+    store.get(opts.key).push(bytes);
+    return { ok: true };
+  }
+  if (op === 'drop') { for (const k of opts.keys || []) store.delete(k); return { ok: true }; }
   // op 'set'
   const { n, files, expect } = opts;
+  const drop = () => { for (const f of files) store.delete(f.key); };
   const el = all[n];
   if (!el || (expect && (el.name || '') !== expect.name) || (expect && (el.id || '') !== expect.id)) {
+    drop();
     return { error: 'The file input changed before the files were set (the page re-rendered). Call fast_upload again.' };
   }
-  if (el.disabled) return { error: 'That file input is disabled.' };
-  if (files.length > 1 && !el.multiple) return { error: `That file input takes one file; ${files.length} were given. Upload them one at a time, or pick an input with multiple:true.` };
-  const decode = (b64) => {
-    if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(b64);
-    const bin = atob(b64);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  };
+  if (el.disabled) { drop(); return { error: 'That file input is disabled.' }; }
+  if (files.length > 1 && !el.multiple) { drop(); return { error: `That file input takes one file; ${files.length} were given. Upload them one at a time, or pick an input with multiple:true.` }; }
+  if (files.some((f) => !store.has(f.key))) { drop(); return { error: 'The file data did not reach the page (it reloaded). Call fast_upload again.' }; }
   const dt = new DataTransfer();
-  for (const f of files) dt.items.add(new File([decode(f.data)], f.name, { type: f.type, lastModified: Date.now() }));
+  for (const f of files) dt.items.add(new File(store.get(f.key), f.name, { type: f.type, lastModified: Date.now() }));
+  drop();
   el.files = dt.files;
   el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -153,13 +165,39 @@ export function pickInput(frames, { selector, match, ref, frame } = {}, files = 
   return { pick: usable[0] };
 }
 
+// base64 of a byte range, without one giant string op.
+function toB64(u8) {
+  if (typeof u8.toBase64 === 'function') return u8.toBase64();
+  let s = '';
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+const b64Size = (d) => Math.floor(d.length * 3 / 4) - (d.endsWith('==') ? 2 : d.endsWith('=') ? 1 : 0);
+
+// A staged file's bytes from the relay, with this browser's own device token.
+async function downloadStaged(f) {
+  const c = await chrome.storage.local.get(['relayBase', 'relayWssUrl', 'deviceToken']);
+  if (!c.deviceToken) return { error: 'fast_upload: this browser is not paired, so it cannot fetch the file.' };
+  let base = c.relayBase;
+  if (!base && c.relayWssUrl) { const u = new URL(c.relayWssUrl); base = `${u.protocol === 'ws:' ? 'http:' : 'https:'}//${u.host}`; }
+  base = String(base || 'https://relay.ytx.app').replace(/\/+$/, '');
+  let res;
+  try {
+    res = await fetch(`${base}/upload?stage=${encodeURIComponent(f.stage)}`, { headers: { authorization: `Bearer ${c.deviceToken}` }, cache: 'no-store' });
+  } catch (e) { return { error: `fast_upload: could not download ${f.name} from the relay (${e.message}).` }; }
+  if (!res.ok) return { error: `fast_upload: the relay did not hand over ${f.name} (HTTP ${res.status}). Call fast_upload again.` };
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (typeof f.size === 'number' && bytes.length !== f.size) return { error: `fast_upload: ${f.name} arrived short (${bytes.length} of ${f.size} bytes). Call fast_upload again.` };
+  return { bytes };
+}
+
 export async function uploadFiles({ tabId, files, selector, match, ref, frame } = {}) {
   if (!Array.isArray(files) || !files.length) return { error: 'fast_upload needs files.' };
   if (files.length > UPLOAD_MAX_FILES) return { error: `fast_upload takes at most ${UPLOAD_MAX_FILES} files.` };
   let total = 0;
   for (const f of files) {
-    if (!f || typeof f.name !== 'string' || typeof f.data !== 'string') return { error: 'fast_upload: each file needs name and data (base64).' };
-    total += Math.floor(f.data.length * 3 / 4);
+    if (!f || typeof f.name !== 'string' || (typeof f.data !== 'string' && typeof f.stage !== 'string')) return { error: 'fast_upload: each file needs name and data (base64) or a staged upload.' };
+    total += typeof f.data === 'string' ? b64Size(f.data) : Number(f.size) || 0;
   }
   if (total > UPLOAD_MAX_BYTES) return { error: `fast_upload carries at most ${UPLOAD_MAX_BYTES / 1024 / 1024} MB per call.` };
   const got = await getInjectableTab(tabId);
@@ -169,22 +207,39 @@ export async function uploadFiles({ tabId, files, selector, match, ref, frame } 
     target: { tabId: id, allFrames: true }, world: 'ISOLATED', func: fileInputsInFrame, args: ['list', { selector: selector || null }],
   });
   const frames = (listed || []).filter((r) => r && r.result).map((r) => ({ frameId: r.frameId, result: r.result }));
-  const clean = files.map((f) => ({ name: f.name, type: typeof f.type === 'string' && f.type ? f.type : 'application/octet-stream', data: f.data }));
-  const p = pickInput(frames, { selector, match, ref, frame }, clean);
+  const meta = files.map((f) => ({ name: f.name, type: typeof f.type === 'string' && f.type ? f.type : 'application/octet-stream' }));
+  const p = pickInput(frames, { selector, match, ref, frame }, meta);
   if (p.error) return p;
   const c = p.pick;
-  const [inj] = await chrome.scripting.executeScript({
-    target: { tabId: id, frameIds: [c.frameId] }, world: 'ISOLATED', func: fileInputsInFrame,
-    args: ['set', { n: c.n, files: clean, expect: { name: c.name, id: c.id } }],
-  });
-  const r = inj && inj.result;
-  if (!r || typeof r !== 'object') return { error: 'fast_upload: no answer from the page (it may have navigated).' };
-  if (r.error) return { ...r, input: describe(c) };
-  return {
-    uploaded: clean.map((f) => ({ name: f.name, type: f.type, size: Math.floor(f.data.length * 3 / 4) - (f.data.endsWith('==') ? 2 : f.data.endsWith('=') ? 1 : 0) })),
-    input: describe(c),
-    ...r,
-    hint: 'The site now handles the files like a real pick (often a preview with a Send/Post button): read the page and continue.',
-    tabId: id,
-  };
+  const run = async (op, opts) => (await chrome.scripting.executeScript({
+    target: { tabId: id, frameIds: [c.frameId] }, world: 'ISOLATED', func: fileInputsInFrame, args: [op, opts],
+  }))?.[0]?.result;
+  const keys = files.map(() => `u${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`);
+  const sizes = [];
+  try {
+    for (let k = 0; k < files.length; k++) {
+      const f = files[k];
+      let bytes;
+      if (typeof f.data === 'string') bytes = Uint8Array.from(atob(f.data), (ch) => ch.charCodeAt(0));
+      else { const d = await downloadStaged(f); if (d.error) return { ...d, input: describe(c) }; bytes = d.bytes; }
+      sizes.push(bytes.length);
+      for (let off = 0; off < bytes.length || off === 0; off += PIECE) {
+        const r = await run('put', { key: keys[k], b64: toB64(bytes.subarray(off, off + PIECE)) });
+        if (!r || r.error) return { error: r?.error || 'fast_upload: no answer from the page (it may have navigated).', input: describe(c) };
+        if (!bytes.length) break;
+      }
+    }
+    const r = await run('set', { n: c.n, files: meta.map((m, k) => ({ ...m, key: keys[k] })), expect: { name: c.name, id: c.id } });
+    if (!r || typeof r !== 'object') return { error: 'fast_upload: no answer from the page (it may have navigated).' };
+    if (r.error) return { ...r, input: describe(c) };
+    return {
+      uploaded: meta.map((m, k) => ({ name: m.name, type: m.type, size: sizes[k] })),
+      input: describe(c),
+      ...r,
+      hint: 'The site now handles the files like a real pick (often a preview with a Send/Post button): read the page and continue.',
+      tabId: id,
+    };
+  } finally {
+    try { await run('drop', { keys }); } catch { /* the page went away */ }
+  }
 }

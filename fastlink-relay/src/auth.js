@@ -104,6 +104,8 @@ export function makeDefaultHandler() {
             return handleConsent(request, env);
           case '/trace':
             return handleTrace(request, env);
+          case '/upload':
+            return handleUpload(request, env);
           case '/devices':
             return handleDevices(request, env);
           case '/ext':
@@ -813,6 +815,26 @@ async function handleTrace(request, env) {
   }
   const res = await stub.fetch(new Request(fwd, { method: 'GET' }));
   return new Response(res.body, { status: res.status, headers: { 'content-type': 'application/json' } });
+}
+
+// ===========================================================================
+// /upload — a staged fast_upload file, downloaded by the user's own browser (src/upload.js).
+// Device-token-authed like /trace (Authorization: Bearer <deviceToken>, never in the URL);
+// only THAT user's DO is read. The stage id alone opens nothing.
+//   GET ?stage=<id> -> the file's bytes
+// ===========================================================================
+async function handleUpload(request, env) {
+  if (request.method !== 'GET') return jsonResponse({ error: 'method_not_allowed' }, 405);
+  const m = (request.headers.get('authorization') || '').match(/^Bearer\s+(\S+)$/i);
+  const device = m ? await db.lookupDevice(env.DB, m[1]) : null;
+  if (!device || device.revoked) return jsonResponse({ error: 'invalid_device_token' }, 401);
+  const stage = new URL(request.url).searchParams.get('stage') || '';
+  if (!/^[0-9a-f-]{36}$/.test(stage)) return jsonResponse({ error: 'bad_stage' }, 400);
+  const stub = env.USER_RELAY.get(env.USER_RELAY.idFromName(String(device.userId)));
+  const fwd = new URL(new URL(request.url).origin + '/__stage');
+  fwd.searchParams.set('id', stage);
+  const res = await stub.fetch(new Request(fwd, { method: 'GET' }));
+  return new Response(res.body, { status: res.status, headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', ...(res.headers.get('content-length') ? { 'content-length': res.headers.get('content-length') } : {}) } });
 }
 
 // ===========================================================================

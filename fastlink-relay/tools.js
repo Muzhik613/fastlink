@@ -423,7 +423,7 @@ const BROWSER_TOOLS = [
       type: 'object',
       properties: {
         files: {
-          type: 'array', description: 'Up to 10 files, 10 MB in all.',
+          type: 'array', description: 'Up to 10 files, 10 MB in all (the Claude Code helper sends files up to 100 MB).',
           items: {
             type: 'object',
             properties: {
