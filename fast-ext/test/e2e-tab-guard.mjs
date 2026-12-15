@@ -111,6 +111,20 @@ try {
   r = await call('D', 'fast_key_press', { tabId: user, key: 'Escape', noSnapshot: true });
   check('D: later calls need no claim', !r.error, JSON.stringify(r));
 
+  // HO xc8t: the WA send flow, switch ONCE then several steps; a takeover moves the tab
+  await call('E', 'fast_switch', { tabId: user, focus: false });
+  const steps = [['fast_fill', { match: 'Type a message', value: 'one' }], ['fast_click', { text: 'Send' }], ['fast_type', { text: ' two' }],
+    ['fast_key_press', { key: 'End' }], ['fast_click', { text: 'Send' }], ['fast_scroll', { direction: 'down' }]];
+  const out = [];
+  for (const [a, args] of steps) out.push((await call('E', a, { tabId: user, noSnapshot: true, ...args })).error || 'ok');
+  check('E: one fast_switch covers fill, click, type, key, click, scroll', out.every((x) => x === 'ok'), JSON.stringify(out));
+  r = await call('D', 'fast_click', { tabId: user, text: 'Send', noSnapshot: true });
+  check('D lost the tab to E\'s switch', err(r) === 'tab_not_yours' && /held by another session/.test(r.error || r.result?.error), JSON.stringify(r));
+  ws.send(JSON.stringify({ type: 'session_end', owner: 'E' }));
+  await sleep(300);
+  r = await call('D', 'fast_click', { tabId: user, text: 'Send', claim: true, noSnapshot: true });
+  check('after E ends, D takes it back with claim:true', !r.error, JSON.stringify(r));
+
   r = await call(null, 'fast_nav', { tabId: user, url: U('/wa?nosession'), noSnapshot: true });
   check('a call with no session behind it is not checked', !r.error, JSON.stringify(r));
 } catch (e) {

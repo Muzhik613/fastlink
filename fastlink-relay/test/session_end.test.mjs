@@ -65,3 +65,15 @@ test('session end without its own Mcp-Session-Id ends nothing (never a sibling s
   await post(r, { jsonrpc: '2.0', method: SESSION_END_METHOD }, 'not-a-real-session-id');
   assert.equal(a.sent.filter((m) => m.type === 'session_end').length, 0);
 });
+
+test('a long session pushed out of the trace ring by 25 newer ones keeps its own owner id', async () => {
+  const a = fakeSocket('tokA');
+  const { r } = await makeRelay({ devices: [{ name: 'mac', token: 'tokA' }], sockets: [a] });
+  const wa = await init(r);
+  assert.equal((await callTool(r, [a], wa, 'fast_switch', { match: 'whatsapp' })).owner, wa);
+  // a machine that starts a helper every few seconds on the same agent token
+  for (let i = 0; i < 25; i++) { await init(r); for (let k = 0; k < 5; k++) await tick(); }
+  for (const [step, args] of [['fast_fill', { match: 'Type a message', value: 'hi' }], ['fast_click', { text: 'Send' }], ['fast_type', { text: 'x' }], ['fast_key_press', { key: 'Enter' }]]) {
+    assert.equal((await callTool(r, [a], wa, step, { tabId: 9, ...args })).owner, wa, `${step}: never a newer sibling's id`);
+  }
+});

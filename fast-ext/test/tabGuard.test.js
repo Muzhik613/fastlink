@@ -49,3 +49,18 @@ test('the guarded tools match the relay schemas that offer claim', async () => {
   const offered = [...TOOLS, EVALUATE_TOOL].filter((t) => t.inputSchema?.properties?.claim).map((t) => t.name).sort();
   assert.deepEqual(offered, [...DRIVE_ACTIONS].sort());
 });
+
+test('one holder: a switch or claim by another session takes the tab; the first is then refused', async () => {
+  const g = createTabGuard({ api: fakeApi() });
+  await g.ended('A', 'fast_switch', {}, { tabId: 20 });
+  for (const step of ['fast_click', 'fast_type', 'fast_upload', 'fast_click', 'fast_key_press']) assert.equal(await g.check('A', step, {}, 20), null, `A ${step}: one switch covers every step`);
+  await g.ended('B', 'fast_switch', {}, { tabId: 20 });
+  assert.equal(await g.check('B', 'fast_click', {}, 20), null);
+  const r = await g.check('A', 'fast_click', {}, 20);
+  assert.equal(r.code, 'tab_not_yours');
+  assert.match(r.error, /held by another session/);
+  assert.equal(await g.check('A', 'fast_click', { claim: true }, 20), null, 'claim takes it back');
+  assert.equal((await g.check('B', 'fast_type', {}, 20)).code, 'tab_not_yours');
+  await g.sessionEnded('A');
+  assert.equal((await g.check('B', 'fast_type', {}, 20)).code, 'tab_not_yours', 'a freed tab is no one\'s');
+});

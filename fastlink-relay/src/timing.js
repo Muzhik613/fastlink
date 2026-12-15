@@ -66,9 +66,17 @@ async function loadMeta(relay, sessionId) {
 }
 
 // Which session does this POST belong to? null = none yet (caller starts one).
+// A client that names its session (Mcp-Session-Id) IS that session, even after the trace
+// ring pruned it (MAX_SESSIONS / TTL): the id is re-adopted, never swapped for the token's
+// newest session. fb#49 follow-up (12-14): Alex's Mac starts a helper every few seconds on one
+// agent token, so a long WhatsApp session fell out of the last 20 and its calls were stamped
+// with a sibling's id; the tab guard (which keys on that id) then refused it step after step.
 export async function resolveTraceSession(relay, request) {
   const sid = request.headers.get('mcp-session-id');
-  if (sid && SID_RE.test(sid) && (await loadMeta(relay, sid))) return sid;
+  if (sid && SID_RE.test(sid)) {
+    if (await loadMeta(relay, sid)) return sid;
+    return adoptSession(relay, request, sid);
+  }
   const tk = await tokenKey(request);
   const st = state(relay);
   const cached = st.byToken.get(tk);
@@ -84,8 +92,17 @@ export async function resolveTraceSession(relay, request) {
 // trace to "claude" vs "grok" vs "gpt"; the User-Agent is kept as a backstop for
 // clients that send no clientInfo.
 export async function startTraceSession(relay, request, clientInfo) {
+  return openSession(relay, request, clientInfo, crypto.randomUUID(), true);
+}
+
+// A pruned session that is still talking: same id, a fresh trace (its client name is gone).
+// It does not become the token's current session (that stays the newest initialize).
+function adoptSession(relay, request, id) {
+  return openSession(relay, request, null, id, false);
+}
+
+async function openSession(relay, request, clientInfo, id, current) {
   const tk = await tokenKey(request);
-  const id = crypto.randomUUID();
   const meta = {
     id,
     startedAt: Date.now(),
@@ -100,14 +117,14 @@ export async function startTraceSession(relay, request, clientInfo) {
   };
   const st = state(relay);
   st.meta.set(id, meta);
-  st.byToken.set(tk, id);
-  waitUntil(relay, persistNewSession(relay, meta));
+  if (current) st.byToken.set(tk, id);
+  waitUntil(relay, persistNewSession(relay, meta, current));
   return id;
 }
 
-async function persistNewSession(relay, meta) {
+async function persistNewSession(relay, meta, current) {
   const storage = relay.ctx.storage;
-  await storage.put({ [`tmeta:${meta.id}`]: meta, [`tcur:${meta.tokenKey}`]: meta.id });
+  await storage.put({ [`tmeta:${meta.id}`]: meta, ...(current ? { [`tcur:${meta.tokenKey}`]: meta.id } : {}) });
   // Index + prune old sessions (and their rows) so a long-lived DO can't grow
   // without bound.
   let idx = [];
