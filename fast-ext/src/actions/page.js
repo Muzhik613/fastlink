@@ -1780,6 +1780,7 @@ const autoHint = (d) => [
 const AUTO_SNAP_MAX_CHARS = 4000;
 const AUTO_MIN_ITEMS      = 8;
 const SETTLE_MAX_MS       = 1000;  // post-action DOM-quiet wait before the auto-snapshot
+const SELECT_HOLD_MS      = 150;   // a native-select pick must still show after this to be verified (fb#47)
 const AUTO_WAIT_MS        = 1500;  // fill/click/select keep looking for a missing target this long
 const AUTO_TEXT_TRIM      = 100;   // content block text after the first trim pass
 const AUTO_ITEM_TEXT_TRIM = 60;    // item text/innerText after the item trim pass
@@ -3512,9 +3513,17 @@ async function runPageAction(action, args) {
         const o = el.selectedOptions ? el.selectedOptions[0] : null;
         return o ? cleanLabel(o.text || o.value || '') : '';
       };
+      // A native <select> must HOLD the pick for SELECT_HOLD_MS: a framework that did not take
+      // it re-renders the old option back a tick later (fb#47), so the first matching read
+      // proves nothing.
+      const holdMs = res.kind === 'native-select' ? SELECT_HOLD_MS : 0;
+      let since = null;
       for (;;) {
         value = shownNow();
-        if (showsValue(value, res.picked) && !open()) break;
+        if (showsValue(value, res.picked) && !open()) {
+          since ??= nowMs();
+          if (nowMs() - since >= holdMs) break;
+        } else since = null;
         if (nowMs() - t0 >= SETTLE_MAX_MS) break;
         await wait(30);
       }
@@ -3604,10 +3613,13 @@ async function runPageAction(action, args) {
                     || all.find(o => (o.value || '').toLowerCase() === optionText.toLowerCase());
         if (!target) return { error: 'option not found in <select>', field: describeField(field), available: all.map(o => o.text) };
         const tp = nowMs();
+        try { field.focus({ preventScroll: true }); } catch {}
         field.value = target.value;
-        // composed:true so a validator listening OUTSIDE the select's shadow root
-        // (web-component / Angular-Material composite control) revalidates — a
-        // non-composed change does not cross the shadow boundary (GitHub #1).
+        // input THEN change, as fast_fill sets a select: a Vue/React model bound to `input`
+        // never saw a change-only pick and re-rendered the old value back (fb#47, Charidy
+        // cc_expire_month/year kept MM/YYYY while verified:true). composed:true so a validator
+        // OUTSIDE the select's shadow root (web-component / Angular-Material) sees them (GitHub #1).
+        field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
         field.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
         timing.pickMs = Math.round(nowMs() - tp);
         return withReadback({ picked: target.text, kind: 'native-select' }, field, null, timing, pre);

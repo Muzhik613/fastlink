@@ -11,6 +11,11 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-15 — extension 0.4.68: fast_select_option on a native select sends input+change and is verified only if the pick holds (fb#47)
+- **What:** `src/actions/page.js` native-`<select>` branch of fast_select_option: focus, set the value, then dispatch `input` and `change` (the events fast_fill already sent). Its read-back (`withReadback`) now needs the pick to still show for `SELECT_HOLD_MS` (150 ms) before `verified:true`; a page that re-renders the old option back gets `verified:false` with the reason. Other dropdown kinds are unchanged.
+- **Why:** fb#47 (Papa's mac, 12-15 14:44, boss HO-261215-144438-3i6b): on donate.charidy.com (Vue, in an iframe) cc_expire_month/year said verified:true but the page kept MM/YYYY; fast_fill on the same select worked. The change-only pick never reached a model bound to `input`, and the read-back ran before Vue put the old value back.
+- **Verified:** NEW `test/e2e-select.mjs` (Chromium, Vue-like selects in a cross-origin iframe, model on `input`, re-render 40 ms after any event): 5/5; on the old page.js 3/5 (model stayed "m= y=" with verified:true; a reverted pick reported verified:true). fast-ext 128/128.
+
 ## 2026-12-14 — extension 0.4.67 + relay: a switched/claimed tab stays the session's across steps (fb#49 follow-up)
 - **What:**
   - Relay `src/timing.js`: a client that sends its own Mcp-Session-Id is that session even after the trace ring (last 20 sessions) pruned it: the id is re-adopted (`adoptSession`), never swapped for the agent token's newest session. That swap was the bug: every call frame's `owner` is this id.
