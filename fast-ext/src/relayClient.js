@@ -38,9 +38,13 @@ import { createCallWatch } from './callWatchdog.js';
 import { connLog } from './connLog.js';
 import { setPolicyFromRelay } from './paymentGate.js';
 import { createSessionTabs } from './sessionTabs.js';
+import { createTabGuard } from './tabGuard.js';
+import { findTab } from './actions/tab.js';
 
 // tabs each session opened, closed when it ends or idles (sessionTabs.js); background.js feeds it tab events
 export const sessionTabs = createSessionTabs({ log: (e, d) => connLog(`tabs_${e}`, d) });
+// a session drives only its own tabs (tabGuard.js): opened, switched to, its popups, or claimed
+export const tabGuard = createTabGuard({ owns: async (owner, tabId) => (await sessionTabs.owned())[tabId]?.owner === owner });
 
 // The target-tab resolver background.js passes in (the same one every call uses).
 let resolveTarget = async () => null;
@@ -240,7 +244,11 @@ async function onMessage(ws, e) {
   // the payment gate's setting, set by the kit for this desk (docs/PAYMENT-GATE.md §5)
   if (msg.type === 'policy') { setPolicyFromRelay(msg).then((ok) => connLog('policy', { ok, gate: msg.paymentGate === true })); return; }
   // the session that sent `owner` on its calls is over: close the tabs it opened (sessionTabs.js)
-  if (msg.type === 'session_end' && typeof msg.owner === 'string') { sessionTabs.sessionEnded(msg.owner).catch(() => {}); return; }
+  if (msg.type === 'session_end' && typeof msg.owner === 'string') {
+    sessionTabs.sessionEnded(msg.owner).catch(() => {});
+    tabGuard.sessionEnded(msg.owner).catch(() => {});
+    return;
+  }
   if (msg.type !== 'call' || msg.id == null || !msg.action) return;   // events/hello/etc. — ignore inbound
   // The relay resends a call it got no ack for when this browser redials (the first copy
   // may have gone to a socket that was already gone). A call id runs at most once per
@@ -257,8 +265,20 @@ async function onMessage(ws, e) {
   let startedTab = null;
   if (owner) {
     try { startedTab = typeof msg.args?.tabId === 'number' ? msg.args.tabId : await resolveTarget(); } catch { /* no tab */ }
+    // The tab this call would drive: its own tabId, fast_close's matched tab, else the target.
+    let driven = startedTab;
+    if (msg.action === 'fast_close' && typeof msg.args?.tabId !== 'number') { try { driven = (await findTab(msg.args || {}))?.id ?? null; } catch { driven = null; } }
+    const refused = await tabGuard.check(owner, msg.action, msg.args, driven);
+    if (refused) {
+      connLog('tab_refused', { action: msg.action, tabId: driven });
+      runningCalls.delete(msg.id);
+      replies.sendResult({ type: 'result', id: msg.id, ...refused }, ws);
+      return;
+    }
     sessionTabs.callStarted(owner, msg.action, msg.args, startedTab);
   }
+  // `claim` is for the guard only: the action never sees it
+  if (msg.args && typeof msg.args === 'object' && 'claim' in msg.args) { const { claim: _c, ...rest } = msg.args; msg.args = rest; }
   let reply;
   try {
     reply = await watch.run(msg.id, msg.action, (ctl) =>
@@ -267,7 +287,10 @@ async function onMessage(ws, e) {
     if (!replies.sendResult({ type: 'result', id: msg.id, ...reply }, ws)) connLog('result_held', { action: msg.action });
   } finally {
     runningCalls.delete(msg.id);
-    if (owner) sessionTabs.callEnded(owner, msg.action, msg.args, reply, startedTab).catch(() => {});
+    if (owner) {
+      sessionTabs.callEnded(owner, msg.action, msg.args, reply, startedTab).catch(() => {});
+      tabGuard.ended(owner, msg.action, msg.args, reply).catch(() => {});
+    }
   }
 }
 

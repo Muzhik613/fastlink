@@ -1,4 +1,4 @@
-import { startRelayConnection, sendRelayEvent, stopRelay, sessionTabs }  from './src/relayClient.js';
+import { startRelayConnection, sendRelayEvent, stopRelay, sessionTabs, tabGuard }  from './src/relayClient.js';
 import { REAP_ALARM }                             from './src/sessionTabs.js';
 import { startBufferListeners }                  from './src/buffers.js';
 import { dispatchAction }                         from './src/actions/index.js';
@@ -426,7 +426,7 @@ chrome.alarms.create(REAP_ALARM, { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((a) => { if (a?.name === REAP_ALARM) sessionTabs.reap().catch(() => {}); });
 chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => { sessionTabs.tabOpened(d.sourceTabId, d.tabId).catch(() => {}); });
 chrome.tabs.onActivated.addListener(({ tabId }) => { sessionTabs.tabActivated(tabId).catch(() => {}); });
-chrome.tabs.onRemoved.addListener((tabId) => { sessionTabs.tabRemoved(tabId).catch(() => {}); });
+chrome.tabs.onRemoved.addListener((tabId) => { sessionTabs.tabRemoved(tabId).catch(() => {}); tabGuard.tabRemoved(tabId).catch(() => {}); });
 // extension pages only (tests, the options page): run the idle sweep now
 chrome.runtime.onMessage.addListener((m, sender, reply) => {
   if (m?.type !== 'fastlink:session-tabs' || sender?.id !== chrome.runtime.id) return false;

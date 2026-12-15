@@ -36,6 +36,7 @@ const INSTRUCTIONS = [
   '- CROSS-ORIGIN FRAMES (embedded checkout/card forms, portal blades) are ordinary DOM targets: fast_snapshot lists their items under `frames`, and fast_click / fast_fill / fast_select_option act inside them directly. If a frame is still loading, snapshot again once it has rendered. Never use a screenshot to read ordinary page content — fast_snapshot does that.',
   '- CHAIN a known multi-step sequence in ONE call with fast_batch (e.g. navigate → fill → click → wait) to cut round-trips.',
   '- There is no page-JavaScript tool (no fast_evaluate, also not as a fast_batch step): read with fast_snapshot / fast_text, act with the DOM tools.',
+  '- Work in your OWN tab: open one with fast_tab. Navigating, clicking or typing in a tab you did not open (or fast_switch to) is refused (code tab_not_yours): it may be the user\'s WhatsApp or inbox. Pass claim:true only when the user asked you to use THAT tab.',
   '- A captcha or "are you human" check: never solve it. Call fast_handoff, send the user the link it returns, then fast_handoff_wait until done.',
   '- Fill multi-field forms with ONE fast_fill {fields:{label:value}} (or one fast_batch), never field-by-field.',
   '- Action results (fast_click / fast_fill / fast_wait) already include a snapshot — chain off THAT; do not issue a separate fast_snapshot right after.',

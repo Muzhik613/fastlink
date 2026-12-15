@@ -447,10 +447,15 @@ const BROWSER_TOOLS = [
 // fast_list and fast_tab act on the browser, not a tab, so they take no TAB_ARG;
 // fast_switch and fast_close keep their own `tabId` (the tab to target / close).
 const NO_TAB_ARG = new Set(['fast_list', 'fast_tab', 'fast_update']);
+// Tools that change a tab: a session may drive only a tab it opened (fast_tab) or switched to
+// (fast_switch); `claim` takes another one on purpose (fast-ext/src/tabGuard.js enforces it).
+const CLAIM_TOOLS = new Set(['fast_nav', 'fast_click', 'fast_click_xy', 'fast_fill', 'fast_type', 'fast_key_press', 'fast_select_option', 'fast_scroll', 'fast_upload', 'fast_batch', 'fast_close', 'fast_evaluate']);
+const CLAIM_ARG = { type: 'boolean', description: 'Drive a tab this session did not open or fast_switch to (the user\'s own tab). Only when the user asked for THAT tab.' };
 
 function withTarget(tool) {
   const props = { ...tool.inputSchema.properties, browser: BROWSER_ARG };
   if (!('tabId' in props) && !NO_TAB_ARG.has(tool.name)) props.tabId = TAB_ARG;
+  if (CLAIM_TOOLS.has(tool.name)) props.claim = CLAIM_ARG;
   return { ...tool, inputSchema: { ...tool.inputSchema, properties: props } };
 }
 

@@ -256,7 +256,7 @@ async function listTabs(args = {}) {
 
 // `match` wins over `tabId`: a per-session client fills tabId with its own tab on
 // every call, so an explicit match is what the model actually asked for.
-async function findTab({ tabId, match }) {
+export async function findTab({ tabId, match }) {
   if (match) {
     const m = String(match).toLowerCase();
     const tabs = await chrome.tabs.query({});

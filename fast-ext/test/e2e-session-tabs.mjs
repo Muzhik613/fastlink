@@ -101,10 +101,10 @@ try {
   await ev(`chrome.tabs.update(${aPin}, { pinned: true }).then(() => 1)`);
   const b1 = await tabOf('sessB', '/b1');
   // session A drives the user's tab: navigates the second one, clicks the popup link in the first
-  await call('sessA', 'fast_nav', { tabId: userTab2, url: U('/user2-navigated'), noSnapshot: true });
+  await call('sessA', 'fast_nav', { tabId: userTab2, url: U('/user2-navigated'), noSnapshot: true, claim: true });
   const before = await openIds();
   // a real click (debugger input): a scripted click on a target=_blank link is popup-blocked
-  const clicked = await call('sessA', 'fast_click_xy', { tabId: userTab, x: 200, y: 200, noSnapshot: true });
+  const clicked = await call('sessA', 'fast_click_xy', { tabId: userTab, x: 200, y: 200, noSnapshot: true, claim: true });
   if (clicked.error) log('click_xy:', clicked.error);
   let popup = null;
   await until(async () => { const now = await openIds(); popup = [...now].find((id) => !before.has(id)) ?? null; return popup != null; }, 8000);
