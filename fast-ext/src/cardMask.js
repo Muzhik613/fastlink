@@ -6,7 +6,8 @@
 //   • a CARD FIELD (autocomplete cc-number / cc-csc / cc-exp / cc-exp-month / cc-exp-year,
 //     a name/id/label that says card number / CVC / card expiry, or any field inside a
 //     known payment-provider FRAME: Stripe, Braintree, Adyen, Checkout.com, Shopify,
-//     Square, …) and a PASSWORD field report only that they are filled: their value is
+//     Square, …) and a PASSWORD field (type=password, or autocomplete current-password /
+//     new-password / one-time-code) report only that they are filled: their value is
 //     "[masked card field]" / "[masked password]" ('' when empty), never the text.
 //     The cardholder name (cc-name) is not masked.
 //   • a CARD NUMBER in any text (13-19 digits, spaces or dashes allowed, Luhn-valid) is
@@ -53,6 +54,7 @@
 
   // ── card fields ─────────────────────────────────────────────────────────────
   const CC_AUTOCOMPLETE = new Set(['cc-number', 'cc-csc', 'cc-exp', 'cc-exp-month', 'cc-exp-year']);
+  const SECRET_AUTOCOMPLETE = new Set(['current-password', 'new-password', 'one-time-code']);
   // name / id / data attributes, lower-cased with everything but letters and digits removed
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const NAME_TOKENS = [
@@ -94,6 +96,8 @@
     if (tagOf(el) === 'INPUT' && String(el.type || '').toLowerCase() === 'password') return 'password';
     if (!isValueField(el)) return null;
     const ac = String(attr(el, 'autocomplete') || '').toLowerCase().split(/\s+/);
+    // a password shown as text (a "show password" eye) or a one-time code is still a secret (HO-261216-040317)
+    if (ac.some((t) => SECRET_AUTOCOMPLETE.has(t))) return 'password';
     if (ac.some((t) => CC_AUTOCOMPLETE.has(t))) return 'card';
     if (inPaymentFrame(el)) return 'card';
     for (const n of ['name', 'id', 'data-elements-stable-field-name', 'data-fieldtype', 'data-card-field', 'x-autocompletetype']) {

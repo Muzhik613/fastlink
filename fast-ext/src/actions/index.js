@@ -188,10 +188,7 @@ export async function dispatchAction(action, rawArgs) {
   }
   const evtId = ++__evtSeq;
   const overlayTab = typeof args.tabId === 'number' ? args.tabId : await getTargetTabId();
-  // fast_upload's file contents (up to 10 MB) never go to the overlay: names and sizes only
-  const shownArgs = action === 'fast_upload' && Array.isArray(args.files)
-    ? { ...args, files: args.files.map((f) => ({ name: f?.name, bytes: Math.floor(String(f?.data || '').length * 3 / 4) })) } : args;
-  notifyOverlay(overlayTab, { phase: 'start', id: evtId, action, args: showCallDetails ? shownArgs : undefined });
+  notifyOverlay(overlayTab, { phase: 'start', id: evtId, action, args: showCallDetails ? overlayArgs(action, args) : undefined });
   try {
     // card numbers are masked in every string of every result (cardMask.js redactDeep)
     const tRun = Date.now();
@@ -314,6 +311,30 @@ async function runOne(action, args) {
   if (action === 'fast_wait' && args?.selector) return withSelectorFrameHint(await frameCtx(args.tabId), await injectPageAction(action, args), args.selector);
   if (PAGE_ACTIONS.has(action))     return injectPageAction(action, args);
   return { error: `Unknown action: ${action}` };
+}
+
+// What the in-page overlay may show of a call: never a value the caller types or fills.
+// HO-261216-040317: the overlay printed fast_type's text, a password, on the user's screen.
+// The overlay names the action and its target (a label, a URL); typed text becomes its length,
+// fill values are dropped (field names stay), uploads are names and sizes, batch steps likewise.
+export function overlayArgs(action, args) {
+  if (!args || typeof args !== 'object') return args;
+  const out = { ...args };
+  if (action === 'fast_type' && typeof out.text === 'string') out.text = `${out.text.length} characters`;
+  if ('value' in out) delete out.value;
+  if ('values' in out) delete out.values;
+  if (out.fields && typeof out.fields === 'object') out.fields = Object.fromEntries(Object.keys(out.fields).map((k) => [k, '']));
+  if (action === 'fast_upload' && Array.isArray(out.files)) out.files = out.files.map((f) => ({ name: f?.name, bytes: Math.floor(String(f?.data || '').length * 3 / 4) }));
+  if (Array.isArray(out.actions)) out.actions = out.actions.map(overlayStep);
+  return out;
+}
+// one fast_batch step: {name, args}, or a branch {ifFound, then:[…], else:[…]}
+function overlayStep(st) {
+  if (!st || typeof st !== 'object') return st;
+  const o = { ...st };
+  if (o.args) o.args = overlayArgs(o.name, o.args);
+  for (const k of ['then', 'else']) if (Array.isArray(o[k])) o[k] = o[k].map(overlayStep);
+  return o;
 }
 
 const FRAME_AWARE = new Set(['fast_click', 'fast_fill', 'fast_select_option']);

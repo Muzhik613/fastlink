@@ -90,3 +90,13 @@ test('the mask cannot be replaced, and its source installs the same rule elsewhe
   vm.runInContext(CM.source, ctx);
   assert.equal(vm.runInContext(`__fastlinkCardMask.redactText('${PAN}')`, ctx), '[masked card number]');
 });
+
+test('a password shown as text, a new password and a one-time code are secrets too (HO-261216-040317)', () => {
+  for (const ac of ['current-password', 'new-password', 'one-time-code', 'section-login current-password']) {
+    const f = el('input', { autocomplete: ac }, { value: 'Hunter2' });
+    assert.equal(CM.fieldKind(f), 'password', ac);
+    assert.equal(CM.maskValue(f, 'Hunter2'), '[masked password]', ac);
+  }
+  assert.equal(CM.fieldKind(el('input', { autocomplete: 'username' })), null);
+  assert.equal(CM.maskValue(el('input', { autocomplete: 'one-time-code' }), ''), '', 'an empty field stays empty');
+});
