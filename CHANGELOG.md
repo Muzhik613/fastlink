@@ -11,6 +11,10 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-17 — extension 0.4.73: fast_switch focus can no longer hang (HO-261217-090540-dk97)
+- **What:** each chrome.windows / tabs.update / scripting probe call in fast_switch focus (raiseWindow, the visibility probe, the window state read) is bounded to 1 s (`bounded()` in tab.js). An unanswered call is treated as no result: the switch returns with its pin set, without visible/windowState.
+- **Why:** the 8:57 aliya-sites bank reads (Azure VM, no RDP session) failed with "fast_switch: no answer in 30s". The calls queued behind the hung switch then expired ("sealed: request arrived after its deadline").
+
 ## 2026-12-17 — extension 0.4.72: fast_switch focus restores a minimized window and reports whether the page is visible (HO-261217-042139-27n3)
 - **What:** `src/actions/tab.js` NEW `raiseWindow`: a minimized window is restored (`state:'normal'`) before `focused:true` (fast_switch focus and fast_tab foreground). fast_switch's result now carries `visible` (document.visibilityState, re-read for up to 1.5 s), `windowState` and a note naming why a page is still hidden (covered by another window or an always-on-top panel, another Space, a locked screen). fast_list rows carry `windowState`.
 - **Why:** on Alex's Mac, the WhatsApp Web window ("mac", tab 712551300) sat off screen (CoreGraphics: onscreen 0), so the page stayed visibilityState "hidden". `focused:true` does not take a minimized window out of the Dock, and the AppleScript "activate" didn't either. Three sends of a video to Aryeh Zaslavsky stopped at an empty composer, as did the Shulman status video at 19:01 the day before.

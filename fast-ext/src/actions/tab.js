@@ -49,12 +49,14 @@ async function focusTabWindow(tab) {
 // Raise a window: a MINIMIZED one is restored first. `focused:true` alone does not take a window out of the Dock on
 // macOS, so its tabs stayed document.visibilityState "hidden" however often they were switched to (HO-261217-042139:
 // a WhatsApp Web video upload needs the tab visible; three sends stopped at an empty composer).
+// Every chrome.windows / scripting call here is bounded by STEP_MS: on a VM with no RDP session (aliya-sites,
+// HO-261217-090540) a window call or a page probe can stay unanswered, and fast_switch then hung past the relay's 30 s.
+const STEP_MS = 1000;
+export const bounded = (p, ms = STEP_MS) => Promise.race([Promise.resolve(p).catch(() => null), new Promise((r) => setTimeout(() => r(null), ms))]);
 export async function raiseWindow(windowId) {
-  try {
-    const w = await chrome.windows.get(windowId);
-    if (w.state === 'minimized') await chrome.windows.update(windowId, { state: 'normal' });
-  } catch {}
-  try { await chrome.windows.update(windowId, { focused: true }); } catch {}
+  const w = await bounded(chrome.windows.get(windowId));
+  if (w?.state === 'minimized') await bounded(chrome.windows.update(windowId, { state: 'normal' }));
+  await bounded(chrome.windows.update(windowId, { focused: true }));
 }
 
 // chrome.tabs.create RESOLVES BEFORE the navigation commits: the new tab's `.url`
@@ -324,7 +326,7 @@ async function switchTab(args = {}) {
   }
   // Bringing the tab to the foreground is best-effort — if the user clicks
   // away, the pin (not focus) is what routes subsequent actions.
-  try { await chrome.tabs.update(target.id, { active: true }); } catch {}
+  await bounded(chrome.tabs.update(target.id, { active: true }));
   if (target.windowId !== undefined) await raiseWindow(target.windowId);
   const out = { id: target.id, tabId: target.id, url: target.url, title: target.title, targetTab: target.id };
   // Did the page really get focus, and is it really visible? Chrome can raise its own window but cannot take the
@@ -333,10 +335,8 @@ async function switchTab(args = {}) {
   // Space or still minimized stays visibilityState "hidden": uploads and media that need a visible page then stall.
   // Visibility follows the window a moment after it is restored, so it is read again for up to VISIBLE_WAIT_MS.
   const probe = async () => {
-    try {
-      const [r] = await chrome.scripting.executeScript({ target: { tabId: target.id, frameIds: [0] }, world: 'ISOLATED', func: () => ({ focus: document.hasFocus(), vis: document.visibilityState }) });
-      return r?.result || null;
-    } catch { return null; }
+    const r = await bounded(chrome.scripting.executeScript({ target: { tabId: target.id, frameIds: [0] }, world: 'ISOLATED', func: () => ({ focus: document.hasFocus(), vis: document.visibilityState }) }));
+    return r?.[0]?.result || null;
   };
   let p = await probe();
   for (const t0 = Date.now(); p && p.vis === 'hidden' && Date.now() - t0 < VISIBLE_WAIT_MS;) { await new Promise((r) => setTimeout(r, 150)); p = await probe(); }
@@ -344,7 +344,7 @@ async function switchTab(args = {}) {
     out.pageFocused = p.focus === true;
     out.visible = p.vis === 'visible';
     let state = null;
-    try { state = (await chrome.windows.get(target.windowId)).state; } catch {}
+    state = (await bounded(chrome.windows.get(target.windowId)))?.state || null;
     if (state) out.windowState = state;
     if (!out.visible) {
       out.note = `the tab is active in its window, but the page is still hidden (visibilityState "hidden"${state ? `, window ${state}` : ''}): the window is covered by another window (an always-on-top panel counts), on another Space, or the screen is locked. Uploads and media that need a visible page will stall until it is uncovered.`;
