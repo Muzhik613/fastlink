@@ -38,6 +38,8 @@ test('a direct order from alex mints one token for that payee and amount; anythi
   assert.equal((fs.statSync(r.file).mode & 0o777), 0o600);
   const again = M.mintOrder(good, { now });
   assert.equal(again.reused, true); assert.equal(again.token, r.token);
+  fs.unlinkSync(r.file);   // used and deleted: the same order never mints again
+  assert.throws(() => M.mintOrder(good, { now }), /already approved once/);
   assert.equal(M.check(M.mintOrder(rec('wa-2', { from: 'alex', text: 'zelle Dr. Alex Kolbasov $1,250.50', ts: now }), { now }).token, now).amount, 1250.5);
   assert.throws(() => M.mintOrder(rec('wa-3', { from: 'someone', text: 'Zelle kolbasov $6', ts: now }), { now }), /not from alex/);
   assert.throws(() => M.mintOrder(rec('wa-4', { from: 'alex', text: 'please zelle kolbasov $6 and more', ts: now }), { now }), /not "Zelle/);

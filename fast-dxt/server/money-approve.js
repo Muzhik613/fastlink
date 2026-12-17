@@ -12,8 +12,9 @@
 //   node money-approve.js --order <record.json> [--site bankofamerica.com] [--minutes 30]
 //        Alex's own direct WhatsApp order IS the approval (his 12/14 rule; HO-261217-012205): an inbox record with
 //        from "alex" and text "Zelle <who> $<amount>" (sent within ORDER_MAX_AGE_H) mints a token for exactly that
-//        payee and amount. Once per record: the token is kept at ~/.fastlink/approvals/<record>.token (0600) and a
-//        second call returns the same one, never a new approval. Prints the token; exit 1 + reason if the record is
+//        payee and amount. Once per record: the token is kept at ~/.fastlink/approvals/<record>.token (0600), a
+//        second call returns the same one, and once that file is gone (used, deleted) the record is refused for good
+//        (ledger ~/.fastlink/approvals/minted.log). Prints the token; exit 1 + reason if the record is
 //        not such an order.
 // FASTLINK_MONEY_KEY_FILE overrides the key path (tests). Exit 0 = printed a token / valid; 1 = error (on stderr).
 import crypto from 'node:crypto';
@@ -93,8 +94,14 @@ export function mintOrder(file, { site = 'bankofamerica.com', minutes = 30, now 
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const f = path.join(dir, `${o.id}.token`);
   if (fs.existsSync(f)) return { token: fs.readFileSync(f, 'utf8').trim(), file: f, reused: true, ...o };
+  // the ledger outlives the token file: an order whose token was used and deleted never mints again
+  const ledger = path.join(dir, 'minted.log');
+  let seen = '';
+  try { seen = fs.readFileSync(ledger, 'utf8'); } catch {}
+  if (seen.split('\n').some((l) => l.split(' ')[0] === o.id)) throw new Error(`order ${o.id} was already approved once (its token is used or deleted); a new payment needs a new order`);
   const token = mint({ card: o.id, amount: o.amount, payee: o.payee, site, minutes, now });
   fs.writeFileSync(f, token + '\n', { mode: 0o600, flag: 'wx' });
+  fs.appendFileSync(ledger, `${o.id} ${new Date(now).toISOString()} ${o.amount}\n`, { mode: 0o600 });
   return { token, file: f, reused: false, ...o };
 }
 
