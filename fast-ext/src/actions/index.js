@@ -411,7 +411,16 @@ function pageBridge(action, argsJson) {
     return { __fastlinkMissing: true, attached: !!(window.__fastlink && window.__fastlink.run), mask: !!globalThis.__fastlinkCardMask };
   }
   let args = {}; try { args = JSON.parse(argsJson) || {}; } catch {}
-  return Promise.resolve(window.__fastlink.run(action, args)).then((r) => (r === undefined ? null : JSON.stringify(r)));
+  // Prototype.js (1.6+) adds Array/String/… .prototype.toJSON, which turns every array in the result into a JSON
+  // string ("items":"[{…}]"). Set the page's own toJSONs aside while the result is serialized (Date's native one stays).
+  const stringify = (r) => {
+    const held = [];
+    for (const P of [Array.prototype, String.prototype, Number.prototype, Boolean.prototype, Object.prototype]) {
+      if (Object.prototype.hasOwnProperty.call(P, 'toJSON')) { held.push([P, Object.getOwnPropertyDescriptor(P, 'toJSON')]); try { delete P.toJSON; } catch {} }
+    }
+    try { return JSON.stringify(r); } finally { for (const [P, d] of held) { try { Object.defineProperty(P, 'toJSON', d); } catch {} } }
+  };
+  return Promise.resolve(window.__fastlink.run(action, args)).then((r) => (r === undefined ? null : stringify(r)));
 }
 
 

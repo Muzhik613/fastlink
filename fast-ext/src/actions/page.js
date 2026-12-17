@@ -24,7 +24,21 @@
 // did not load with this copy (fb#43, a frame on Amazon's customization form: page.js ran
 // there without it), the bridge re-injects cardMask.js alone and this copy picks it up.
 // No call runs without it.
-let CM = globalThis.__fastlinkCardMask;
+// The mask in this window, else in a same-origin parent: in Monticello's sign-in frame (HO-261217-111255) cardMask.js
+// injected into the frame never took, while page.js did, so every item read lost its text. A same-origin parent's mask
+// is the same rules object, and its checks go through each element's own document. None found: nothing runs (run()).
+const findCardMask = () => {
+  let w = globalThis;
+  for (let i = 0; i < 16 && w; i++) {
+    try { const c = w.__fastlinkCardMask; if (c && typeof c.maskValue === 'function') return c; } catch { return null; }   // cross-origin parent: stop
+    let p = null;
+    try { p = w.parent; } catch {}
+    if (!p || p === w) break;
+    w = p;
+  }
+  return null;
+};
+let CM = findCardMask();
 
 // The payment gate's verdict for this call (paymentGate.js, set by the service worker only: a caller's __gate is
 // dropped there). Set: this tab is an unapproved checkout, so a card field, a payment frame's field or a pay
@@ -5149,6 +5163,10 @@ const ACTIVE_WAITS = new Set();
 if (typeof window !== 'undefined') {
   window.__fastlink = window.__fastlink || {};
   window.__fastlink.run = async (action, args) => {
+    // No read or action without the card mask: every value/text read goes through CM, and without it each item read
+    // threw inside refreshLiveEntry's catch and came back blank (HO-261217-111255: Monticello's Next/Logon read as "").
+    if (!CM) CM = findCardMask();
+    if (!(CM && typeof CM.maskValue === 'function')) return { error: 'card_mask_not_loaded', hint: 'FastLink\'s card mask is not loaded in this page (or frame), so nothing was read or done. Reload the tab and retry; if it persists, send fast_feedback with the page URL.' };
     const write = WRITE_ACTIONS.has(action) && !(args && args.dryRun);
     const timing = action === 'fast_click' && !(args && args.dryRun);
     PHASES = timing ? {} : null;
@@ -5190,7 +5208,7 @@ if (typeof window !== 'undefined') {
   // This copy masks card fields (cardMask.js): true only once the mask is loaded in this world.
   // The bridge refuses a copy that does not, and re-injects cardMask.js (the getter picks it up).
   Object.defineProperty(window.__fastlink, 'masksCards', { configurable: true, enumerable: true, get: () => {
-    if (!CM) CM = globalThis.__fastlinkCardMask;
+    if (!CM) CM = findCardMask();
     return !!(CM && typeof CM.maskValue === 'function');
   } });
   window.__fastlink.cancelWaits = () => { const n = ACTIVE_WAITS.size; for (const c of [...ACTIVE_WAITS]) c(); return n; };
