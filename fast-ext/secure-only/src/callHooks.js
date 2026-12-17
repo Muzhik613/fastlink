@@ -48,3 +48,6 @@ export async function runCall(msg, submit, resolveTarget) {
 export const showCallDetails = false;
 
 export const extraActions = { fast_evaluate: evaluate };
+
+// The money guard (moneyGuard.js): off in this build.
+export const moneyGuard = null;

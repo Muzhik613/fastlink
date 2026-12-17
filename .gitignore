@@ -45,3 +45,6 @@ Thumbs.db
 release/build/
 dist/
 __pycache__/
+
+# the money guard key, written into an operator build on the owner machine (scripts/build-operator.sh)
+fast-ext/src/secure/moneyKey.js

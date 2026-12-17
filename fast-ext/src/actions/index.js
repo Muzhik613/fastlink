@@ -1,5 +1,5 @@
 import { handleTabAction, getTargetTab, getTargetTabId } from './tab.js';
-import { showCallDetails, extraActions } from '../callHooks.js';
+import { showCallDetails, extraActions, moneyGuard } from '../callHooks.js';
 import { guarded } from './leaveGuard.js';
 import { takeScreenshot }  from './screenshot.js';
 import { getText }         from './text.js';
@@ -16,6 +16,7 @@ import { waitForNetworkIdle, pendingNow } from './waitIdle.js';
 import { frameRead, waitTextAnyFrame, snapshotWithFrames, actWithFrames, inNamedFrame, withFrameHitSnapshot, framesAppeared, withSelectorFrameHint, capRead, READ_MAX, READ_MAX_FULL } from './frames.js';
 import { isInjectableUrl, missingTabError, wakeTab, explainHostRefused, executeMasked, reinjectPageScript } from '../util.js';
 import { gateCall } from '../paymentGate.js';
+import { moneyCall, moneySheet } from '../moneyGuard.js';
 import { checkExpectedSite } from '../siteGuard.js';
 const CM = globalThis.__fastlinkCardMask;   // the one card-masking rule (src/cardMask.js)
 
@@ -153,7 +154,10 @@ export async function dispatchAction(action, rawArgs) {
       const g = await gateCall('fast_click_xy', { tabId: typeof args.tabId === 'number' ? args.tabId : undefined }, { getTab: (id) => getTargetTab(id), executeMasked, forceCheckout: true });
       if (g.error) return g;
     }
-    const r = CM.redactDeep(await sheetAction(action, args));
+    const m = await moneySheet(action, args, { config: moneyGuard, getTab: (id) => getTargetTab(id) });
+    if (m.error) return m;
+    const r = CM.redactDeep(await sheetAction(action, m.args));
+    await m.after(r);
     return r && typeof r === 'object' && 'error' in r ? r : { result: r };
   }
   if (args.tabId != null && typeof args.tabId !== 'number') {
@@ -186,6 +190,18 @@ export async function dispatchAction(action, rawArgs) {
     args = g.args;
     if (args.__gateNote) { gateNote = args.__gateNote; delete args.__gateNote; }
   }
+  // The money guard (moneyGuard.js, operator build): every money action is judged by the element it activates, and
+  // needs this payment's approval. Any __money / moneyApproval the caller sent is consumed here.
+  let moneyAfter = async () => {};
+  {
+    const m = await moneyCall(action, args, {
+      config: moneyGuard, getTab: (id) => getTargetTab(id),
+      probe: (tabId, a) => injectPageAction('__money_probe', { ...a, tabId }),
+    });
+    if (m.error) return await stampTab(m, args.tabId);
+    args = m.args;
+    moneyAfter = m.after;
+  }
   const evtId = ++__evtSeq;
   const overlayTab = typeof args.tabId === 'number' ? args.tabId : await getTargetTabId();
   notifyOverlay(overlayTab, { phase: 'start', id: evtId, action, args: showCallDetails ? overlayArgs(action, args) : undefined });
@@ -197,6 +213,7 @@ export async function dispatchAction(action, rawArgs) {
     const raw = await guarded(action, args.tabId, () => runOne(action, args));
     // a watch's items are the caller's own fields: never slimmed like snapshot items (which drop `name`/`text`)
     const r = action === 'fast_fetch' ? slimResult(raw) : RAW_ITEMS.has(action) ? CM.redactDeep(raw) : slimResult(CM.redactDeep(raw));
+    await moneyAfter(r);
     // debug-only phase timings (page.js `_debug`): add the service worker's whole time — frame
     // routing, dry runs, bridge round trips — so page time and extension time can be told apart
     if (r && typeof r === 'object' && r._debug && typeof r._debug === 'object') r._debug = { ...r._debug, swTotalMs: Date.now() - tRun };

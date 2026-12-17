@@ -16,6 +16,12 @@ rm -rf "$OUT" && mkdir -p "$OUT/src/secure"
 (cd "$ROOT/fast-ext" && tar cf - --exclude=./test --exclude=./store --exclude=./scripts --exclude=./dist --exclude=./secure-only --exclude=./node_modules --exclude='*.md' .) | tar xf - -C "$OUT"
 cp "$ROOT/fast-ext/secure-only/src/secure/evaluate.js" "$OUT/src/secure/evaluate.js"
 cp "$ROOT/fast-ext/secure-only/operator/callHooks.js" "$OUT/src/callHooks.js"
+# The money guard's key (moneyGuard.js): this machine's ~/.fastlink/money-key (fast-dxt/server/money-approve.js --init).
+# FASTLINK_MONEY_KEY_FILE overrides (tests). Missing = null: the guard is on and refuses every money action.
+KEYF="${FASTLINK_MONEY_KEY_FILE:-$HOME/.fastlink/money-key}"
+KEYHEX="$( [ -r "$KEYF" ] && tr -dc '0-9a-fA-F' < "$KEYF" | head -c 64 || true)"
+[ "${#KEYHEX}" = 64 ] || { echo "warning: no money key at $KEYF; every money action will be refused"; KEYHEX=""; }
+printf '// written by scripts/build-operator.sh from the machine money key; never committed\nexport const MONEY_KEY_HEX = %s;\n' "$( [ -n "$KEYHEX" ] && echo "'$KEYHEX'" || echo null )" > "$OUT/src/secure/moneyKey.js"
 
 node -e '
 const f = process.argv[1], fs = require("fs"), m = JSON.parse(fs.readFileSync(f, "utf8"));

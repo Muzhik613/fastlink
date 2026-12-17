@@ -1,0 +1,190 @@
+// Manual e2e (not in npm test): node fast-ext/test/e2e-money.mjs <OPERATOR build dir> <chromium binary> <money key file>
+// HO-261216-182846: a refused 'Send a Wire/ACH' was clicked again by its element id. The money guard (moneyGuard.js,
+// operator build) judges the element every route reaches: text, id, selector, frame, x/y, a fast_batch step, Enter /
+// Space on a focused button, Enter in a form field (key press or a typed newline), page JavaScript. Without a money
+// approval all are refused and nothing happens on the page; with one (fast-dxt/server/money-approve.js) only the
+// approved payment (payee + amount on the page, its site, unexpired, once) goes through.
+// Build: FASTLINK_MONEY_KEY_FILE=<key> bash scripts/build-operator.sh <dir>
+import { createRequire } from 'node:module';
+import http from 'node:http';
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+const require = createRequire(new URL('../../fastlink-relay/package.json', import.meta.url));
+const { WebSocketServer } = require('ws');
+
+const EXT = path.resolve(process.argv[2] || new URL('..', import.meta.url).pathname);
+const CHROME = process.argv[3];
+if (!CHROME) { console.error('usage: node --import ./fastlink-relay/test/register.mjs e2e-select.mjs <fast-ext dir> <chromium binary>'); process.exit(2); }
+const PORT = 18797, CDP = 9360;
+const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
+
+
+const KEYF = process.argv[4];
+process.env.FASTLINK_MONEY_KEY_FILE = KEYF;
+const { mint } = await import('../../fast-dxt/server/money-approve.js');
+const { withMoneyApproval } = await import('../../fast-dxt/server/helper.js');
+const { runBatch } = await import('../../fastlink-relay/src/batch.js');
+
+const FORM = (p, a, btn = 'Send') => `<h1>Wire transfer review</h1><p>Recipient: ${p}</p>
+<form id=f onsubmit="event.preventDefault();window.s=(window.s||0)+1">
+<label for=amt>Amount</label><input id=amt name=amount value="${a}"> <button id=send type=submit>${btn}</button></form>`;
+const PAGE = (u) => {
+  const q = new URL(u, 'http://x');
+  if (q.pathname === '/wire') return `<!doctype html><html><body>${FORM(q.searchParams.get('p'), q.searchParams.get('a'))}
+<button id=print type=button onclick="window.o=(window.o||0)+1">Print</button>
+<iframe id=fr src="/frame?p=${q.searchParams.get('p')}&a=${q.searchParams.get('a')}" style="width:420px;height:160px"></iframe></body></html>`;
+  if (q.pathname === '/frame') return `<!doctype html><html><body>${FORM(q.searchParams.get('p'), q.searchParams.get('a'), 'Confirm')}</body></html>`;
+  return `<!doctype html><html><body><h1>Accounts</h1><p>Checking balance $12,400.00</p>
+<a id=entry href="#" onclick="event.preventDefault();window.c=(window.c||0)+1">Send a Wire/ACH</a>
+<button id=dl type=button onclick="window.d=(window.d||0)+1">Download statements</button></body></html>`;
+};
+const srv = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(PAGE(req.url)); });
+const wss = new WebSocketServer({ noServer: true });
+srv.on('upgrade', (req, sock, head) => wss.handleUpgrade(req, sock, head, (ws) => wss.emit('connection', ws, req)));
+srv.listen(PORT);
+
+let ws = null, seq = 0;
+const pending = new Map(), hellos = [];
+wss.on('connection', (s) => {
+  ws = s;
+  s.on('message', (raw) => {
+    const m = JSON.parse(String(raw));
+    if (m.ping) { s.send('{"pong":true}'); return; }
+    if (m.type === 'hello') { hellos.push(m); return; }
+    if (m.type === 'result') { pending.get(m.id)?.(m); pending.delete(m.id); }
+  });
+});
+// every call comes from a session (`owner`), as the relay stamps them
+const call = (owner, action, args, ms = 25000) => new Promise((res, rej) => {
+  const id = 'c' + (++seq);
+  pending.set(id, res);
+  ws.send(JSON.stringify({ type: 'call', id, action, args, ...(owner ? { owner } : {}) }));
+  setTimeout(() => rej(new Error('timeout ' + action)), ms);
+});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { if (fn()) return true; await sleep(100); } return false; };
+
+let cdp, cid = 0;
+const cpend = new Map();
+const send = (method, params = {}, sessionId) => new Promise((r) => { const id = ++cid; cpend.set(id, r); cdp.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })); });
+const results = [];
+const check = (name, ok, detail = '') => { results.push([name, ok]); log(ok ? 'PASS' : 'FAIL', name, ok ? '' : String(detail).slice(0, 800)); };
+
+const udd = mkdtempSync(path.join(tmpdir(), 'fl-money-'));
+const chrome = spawn(CHROME, [`--user-data-dir=${udd}`, `--load-extension=${EXT}`, `--disable-extensions-except=${EXT}`, `--remote-debugging-port=${CDP}`,
+  '--headless=new', '--no-sandbox', '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+
+try {
+  let sw;
+  for (let i = 0; i < 100 && !sw; i++) {
+    try { sw = (await (await fetch(`http://127.0.0.1:${CDP}/json`)).json()).find((x) => x.type === 'service_worker' && x.url.endsWith('background.js')); } catch {}
+    if (!sw) await sleep(200);
+  }
+  if (!sw) throw new Error('no service worker target');
+  const extId = new URL(sw.url).host;
+  const ver = await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json();
+  cdp = new WebSocket(ver.webSocketDebuggerUrl);
+  await new Promise((r) => cdp.addEventListener('open', r));
+  cdp.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (m.id) { cpend.get(m.id)?.(m); cpend.delete(m.id); } });
+  const opt = await send('Target.createTarget', { url: `chrome-extension://${extId}/options.html` });
+  await sleep(1500);
+  const optSess = (await send('Target.attachToTarget', { targetId: opt.result.targetId, flatten: true })).result.sessionId;
+  const ev = (expression, s) => send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, s);
+  await ev(`chrome.storage.local.set({ deviceToken: 'tok', relayWssUrl: 'ws://127.0.0.1:${PORT}/ext', relayEnabled: true }).then(() => 1)`, optSess);
+  await ev("chrome.runtime.sendMessage({type:'fastlink:relay-paired'})", optSess);
+  if (!(await until(() => ws && hellos.length, 45000))) throw new Error('extension never dialed');
+
+
+  const tabId = (await call(null, 'fast_tab', { url: `http://127.0.0.1:${PORT}/`, noSnapshot: true })).result?.tabId;
+  const page = async () => {
+    const t = (await send('Target.getTargets')).result.targetInfos.find((x) => x.type === 'page' && x.url.includes(`:${PORT}/`));
+    return (await send('Target.attachToTarget', { targetId: t.targetId, flatten: true })).result.sessionId;
+  };
+  const pev = async (expr) => (await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }, await page())).result.result.value;
+  const nav = async (url) => { await call(null, 'fast_nav', { tabId, url: `http://127.0.0.1:${PORT}${url}`, noSnapshot: true }); await sleep(500); };
+  let TOKEN = null;   // what the session was started with (env FASTLINK_MONEY_APPROVAL); the helper attaches it
+  const errOf = (m) => m?.error ?? m?.result?.error;
+  const codeOf = (m) => m?.code ?? m?.result?.code;
+  const act = (action, args) => call(null, action, withMoneyApproval({ tabId, ...args }, TOKEN));
+  const refused = (m) => codeOf(m) === 'money_guard';
+  const counts = () => pev("JSON.stringify({s:window.s||0,c:window.c||0,d:window.d||0,o:window.o||0,f:document.getElementById('fr')?.contentWindow?.s||0})").then(JSON.parse);
+  const zero = (c) => c.s === 0 && c.c === 0 && c.f === 0;
+
+  // ── no approval: every route to a money action is refused, nothing happens ──
+  await nav('/wire?p=Lyuda&a=2,625.00');
+  const snap = await act('fast_snapshot', {});
+  const sendId = (JSON.stringify(snap).match(/"i":"?(\d+)"?[^{}]*?"(?:label|text)":"Send"/) || [])[1];
+  check('rig: the Send button has a snapshot id', !!sendId, JSON.stringify(snap).slice(0, 600));
+  const rect = JSON.parse(await pev("JSON.stringify((r=>({x:r.x+r.width/2,y:r.y+r.height/2}))(document.getElementById('send').getBoundingClientRect()))"));
+  const routes = [
+    ['text', 'fast_click', { text: 'Send' }],
+    ['element id', 'fast_click', { id: String(sendId) }],
+    ['role + tag', 'fast_click', { text: 'Send', role: 'button', tag: 'button' }],
+    ['frame', 'fast_click', { frame: `http://127.0.0.1:${PORT}`, text: 'Confirm' }],
+    ['x/y', 'fast_click_xy', { x: rect.x, y: rect.y }],
+    ['page JavaScript', 'fast_evaluate', { expression: "document.getElementById('send').click()" }],
+  ];
+  for (const [label, action, args] of routes) {
+    const m = await act(action, args);
+    check(`no approval: ${label} refused`, refused(m), JSON.stringify(m).slice(0, 400));
+  }
+  const b = await runBatch(withMoneyApproval({ actions: [{ name: 'fast_click', args: { id: String(sendId) } }] }, TOKEN),
+    { call: async (n, a) => { const m = await call(null, n, { tabId, ...a }); return errOf(m) ? (m.error ? m : m.result) : { result: m.result }; } });
+  check('no approval: fast_batch step refused', /money guard/.test(JSON.stringify(b)), JSON.stringify(b).slice(0, 400));
+  await pev("document.getElementById('send').focus()");
+  check('no approval: Enter on the focused button refused', refused(await act('fast_key_press', { key: 'Enter' })));
+  check('no approval: Space on the focused button refused', refused(await act('fast_key_press', { key: ' ' })));
+  await pev("document.getElementById('amt').focus()");
+  check('no approval: Enter in the amount field (submits the form) refused', refused(await act('fast_key_press', { key: 'Enter' })));
+  check('no approval: a typed newline in the amount field refused', refused(await act('fast_type', { text: '\n' })));
+  await pev("document.getElementById('fr').contentDocument.getElementById('amt').focus()");
+  check('no approval: a typed newline in the FRAME\'s amount field refused', refused(await act('fast_type', { text: '\n' })));
+  const harmless = await act('fast_click', { text: 'Print' });
+  check('a non-money control on the money page still works', !errOf(harmless), JSON.stringify(harmless).slice(0, 300));
+  check('nothing was sent (page and frame)', zero(await counts()), JSON.stringify(await counts()));
+  await nav('/');
+  const entry = await act('fast_click', { text: 'Send a Wire/ACH' });
+  check('no approval: "Send a Wire/ACH" refused (the 18:19 control)', refused(entry), JSON.stringify(entry).slice(0, 300));
+  check('no approval: ordinary buttons on the bank page work', !errOf(await act('fast_click', { text: 'Download statements' })));
+  check('the refusal says stop and report', /STOP/.test(JSON.stringify(entry)), JSON.stringify(entry).slice(0, 300));
+
+  // ── bad approvals ──
+  const good = mint({ card: '3b05697fec', amount: '2625', payee: 'Lyuda', site: '127.0.0.1', minutes: 30 });
+  const [bd, sg] = good.split('.');
+  const bad = {
+    forged: Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(bd, 'base64url')), amount: 5000, payee: 'Bob' })).toString('base64url') + '.' + sg,
+    expired: mint({ card: 'x1', amount: '2625', payee: 'Lyuda', site: '127.0.0.1', minutes: 30, now: Date.now() - 31 * 60_000 }),
+    'other site': mint({ card: 'x2', amount: '2625', payee: 'Lyuda', site: 'bankofamerica.com', minutes: 30 }),
+  };
+  await nav('/wire?p=Lyuda&a=2,625.00');
+  for (const [k, t] of Object.entries(bad)) { TOKEN = t; const m = await act('fast_click', { text: 'Send' }); check(`${k} approval refused`, refused(m), JSON.stringify(m).slice(0, 300)); }
+
+  // ── the approved path ──
+  TOKEN = good;
+  await nav('/');
+  check('approved: "Send a Wire/ACH" opens the flow', !errOf(await act('fast_click', { text: 'Send a Wire/ACH' })));
+  await nav('/wire?p=Bob&a=5,000.00');
+  check('approved for Lyuda $2,625: Bob $5,000 refused', refused(await act('fast_click', { text: 'Send' })));
+  await nav('/wire?p=Lyuda&a=9,999.00');
+  check('approved for Lyuda $2,625: Lyuda $9,999 refused', refused(await act('fast_click', { text: 'Send' })));
+  await nav('/wire?p=Lyuda&a=2,625.00');
+  const ok = await act('fast_click', { text: 'Send' });
+  check('approved: Lyuda $2,625.00 Send goes through', !errOf(ok) && (await counts()).s === 1, JSON.stringify(ok).slice(0, 400));
+  // spent: past the 2-minute confirm grace, the same approval never works again
+  const swT = (await send('Target.getTargets')).result.targetInfos.find((t) => t.type === 'service_worker' && t.url.endsWith('background.js'));
+  const swS = (await send('Target.attachToTarget', { targetId: swT.targetId, flatten: true })).result.sessionId;
+  const aged = (await send('Runtime.evaluate', { expression: "chrome.storage.local.get('fastlink.moneyApprovals').then(o=>{const a=o['fastlink.moneyApprovals']||{};for(const k in a)a[k].commitAt-=3*60*1000;return chrome.storage.local.set({'fastlink.moneyApprovals':a}).then(()=>Object.keys(a).length)})", awaitPromise: true, returnByValue: true }, swS)).result.result.value;
+  const again = await act('fast_click', { text: 'Send' });
+  check('one use: after the payment the approval is spent', aged === 1 && refused(again) && /already used/.test(JSON.stringify(again)), `aged=${aged} ` + JSON.stringify(again).slice(0, 300));
+  check('exactly one payment went through', (await counts()).s === 1, JSON.stringify(await counts()));
+} catch (e) {
+  check('rig', false, e.stack || e);
+} finally {
+  chrome.kill('SIGKILL');
+  srv.close();
+  const failed = results.filter(([, ok]) => !ok).length;
+  log(`${results.length - failed}/${results.length} passed`);
+  process.exit(failed ? 1 : 0);
+}

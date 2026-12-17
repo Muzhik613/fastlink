@@ -20,3 +20,6 @@ export const showCallDetails = true;
 
 // Tools beyond the built-in set: { action: (args) => reply }.
 export const extraActions = {};
+
+// The money guard (moneyGuard.js): off in this build.
+export const moneyGuard = null;

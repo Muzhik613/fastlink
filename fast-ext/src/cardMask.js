@@ -15,6 +15,9 @@
 //   • a captured request/response body: card keys (card[number], cvc, exp_month, …) are
 //     masked, and a request to a payment provider's host is masked whole.
 //
+// It also holds the money-action rule the operator build's money guard uses (moneyAction / moneyVerdict, see
+// moneyGuard.js): what is a send / pay / wire / transfer control, judged by the element.
+//
 // A classic script with no imports or exports, so the same file runs as a MAIN-world
 // content script before page.js, is injected into frames' isolated worlds before the
 // field readers, is prepended to the Google Pay sheet's evaluate, and is imported by the
@@ -132,6 +135,97 @@
     return false;
   }
 
+  // ── money actions (the operator build's money guard: moneyGuard.js decides, page.js checks) ──
+  // A MONEY ACTION is the element a click / Enter would activate when it sends, pays, wires or transfers money:
+  //   • its own words say so ("Send a Wire/ACH", "Make payment", "Transfer funds", "Pay $25"), or
+  //   • it is a pay / place-order control (isPayControl), or
+  //   • it is a bare commit ("Send", "Confirm", "Submit", …) on a MONEY PAGE (a bank or payment site, or a page with
+  //     an amount field and wire / transfer / payment words), or a form submitted by Enter on such a page.
+  // How the call named the element (text, id, ref, selector, x/y, a key) never matters: the element does
+  // (HO-261216-182846: a refused 'Send a Wire/ACH' was clicked again by its element id).
+  const MONEY_W = 'wires?|transfers?|payments?|payoffs?|withdrawals?|funds|ach|zelle|remittances?';
+  const COMMIT_W = 'send|submit|approve|release|initiate|authori[sz]e|execute|confirm|make|process|schedule|pay';
+  const MONEY_ACTION_RE = new RegExp(`\\b(?:${COMMIT_W})\\w*\\b[^\\n]{0,40}?\\b(?:${MONEY_W})\\b|\\b(?:${MONEY_W})\\b[^\\n]{0,40}?\\b(?:${COMMIT_W})\\w*\\b|\\bpay\\b[^\\n]{0,20}\\$\\s?\\d|\\bsend\\s+(?:money|\\$)`, 'i');
+  const BARE_COMMIT_RE = /\b(?:send|submit|confirm|approve|authori[sz]e|pay|transfer|wire|release|execute|complete)\b/i;
+  const MONEY_PAGE_RE = /\b(?:wire|transfer|payment|payee|recipient|zelle|ach|routing)\b/i;
+  const AMOUNT_RE = /\bamount\b/i;
+  const BANK_HOSTS = [
+    'bankofamerica.com', 'chase.com', 'wellsfargo.com', 'citi.com', 'citibank.com', 'capitalone.com', 'usbank.com',
+    'pnc.com', 'tdbank.com', 'truist.com', 'schwab.com', 'fidelity.com', 'ally.com', 'discover.com',
+    'americanexpress.com', 'paypal.com', 'venmo.com', 'zellepay.com', 'wise.com', 'mercury.com', 'brex.com',
+    'santanderbank.com', 'citizensbank.com', 'key.com', 'regions.com', 'huntington.com', 'navyfederal.org', 'usaa.com',
+    'sofi.com', 'chime.com', 'bmo.com', 'westernunion.com', 'remitly.com', 'xoom.com', 'revolut.com', 'payoneer.com',
+    'bill.com', 'firstcitizens.com', 'mtb.com', 'fifththird.com',
+  ];
+  const CONTROL_SEL = 'button,a,summary,[role=button],[role=link],[role=menuitem],[role=tab],input[type=submit],input[type=button],input[type=image],[onclick],[tabindex]:not([tabindex="-1"])';
+  const hostIn = (host, list) => list.some((h) => host === h || host.endsWith('.' + h));
+  const fieldWords = (f) => {
+    let lab = '';
+    try { lab = Array.from(f.labels || []).map((l) => l.innerText || l.textContent || '').join(' '); } catch {}
+    return [attr(f, 'aria-label'), attr(f, 'name'), attr(f, 'id'), attr(f, 'placeholder'), lab].map((x) => String(x || '')).join(' ');
+  };
+  const amountFields = (doc) => {
+    try { return Array.from(doc.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio])')).filter((f) => AMOUNT_RE.test(fieldWords(f))); } catch { return []; }
+  };
+  const docText = (doc) => { try { return String((doc.body && (doc.body.innerText || doc.body.textContent)) || '').slice(0, 60000); } catch { return ''; } };
+  function isMoneyPage(doc) {
+    let host = '';
+    try { host = String(doc.location.hostname || '').toLowerCase(); } catch {}
+    if (host && hostIn(host, BANK_HOSTS)) return true;
+    return amountFields(doc).length > 0 && MONEY_PAGE_RE.test(docText(doc));
+  }
+  const wordsOf = (c) => [attr(c, 'aria-label'), tagOf(c) === 'INPUT' ? c.value : (c.innerText || c.textContent), attr(c, 'title')]
+    .map((x) => String(x || '').replace(/\s+/g, ' ').trim()).filter(Boolean).join(' ').slice(0, 300);
+  // → { control, words, why } when activating `el` (a control, anything inside one, or a FORM submitted by Enter) moves money
+  function moneyAction(el) {
+    if (!el || el.nodeType !== 1) return null;
+    if (tagOf(el) === 'FORM') return isMoneyPage(el.ownerDocument) ? { control: el, words: 'the form (submitted by Enter)', why: 'submits a form on a money page' } : null;
+    let c = null;
+    try { c = el.closest(CONTROL_SEL); } catch {}
+    if (!c) return null;
+    const words = wordsOf(c);
+    if (MONEY_ACTION_RE.test(words)) return { control: c, words, why: 'its words move money' };
+    if (isPayControl(c)) return { control: c, words, why: 'a pay / place-order control' };
+    if (words.length <= 40 && BARE_COMMIT_RE.test(words) && isMoneyPage(c.ownerDocument)) return { control: c, words, why: 'a commit button on a money page' };
+    return null;
+  }
+  // The approved amount as it may be written: 2625 → $2,625 / 2,625.00 / 2625 (cents required when not .00).
+  function amountRe(amount) {
+    const n = Math.round(Number(amount) * 100);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    const whole = String(Math.floor(n / 100)), cents = String(n % 100).padStart(2, '0');
+    const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',?');
+    return new RegExp(`(?<![\\d.,])${grouped}${cents === '00' ? '(?:\\.00)?' : `\\.${cents}`}(?![\\d]|[.,]\\d)`);
+  }
+  const normWs = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  // Does the element's document show the approved payment: the payee's name and the amount (text or an amount field)?
+  function moneyShows(doc, approval) {
+    const text = docText(doc) + ' ' + amountFields(doc).map((f) => String(f.value || '')).join(' ');
+    const re = amountRe(approval && approval.amount);
+    const payee = normWs(approval && approval.payee);
+    return { payee: !!payee && normWs(text).includes(payee), amount: !!re && re.test(text.replace(/\$\s+/g, '$')) };
+  }
+  // The money guard's verdict on activating `el`. `money` = { approval: {amount, payee, card} | null, committed, why }
+  // from the service worker. → null (not a money action) | { allow, commit?, note, hit } | { refuse, why, hit }.
+  //   no approval                      → refused
+  //   committed (approved payment confirmed in the last 2 min) → allowed (a code / final confirm step)
+  //   the page shows payee AND amount  → allowed; this click commits the approval (it is spent 2 min later)
+  //   outside any form / dialog, the control's own words name the money flow ("Send a Wire/ACH") → allowed (opens it)
+  //   anything else                    → refused: this page is not the approved payment
+  function moneyVerdict(el, money) {
+    const hit = moneyAction(el);
+    if (!hit) return null;
+    const ap = money && money.approval;
+    if (!ap) return { refuse: true, hit, why: (money && money.why) || 'no money approval for this session' };
+    if (money.committed) return { allow: true, hit, commit: false, note: 'a confirm step of the approved payment' };
+    const s = moneyShows(hit.control.ownerDocument, ap);
+    if (s.payee && s.amount) return { allow: true, hit, commit: true, note: 'the approved payment' };
+    let ctx = null;
+    try { ctx = hit.control.form || hit.control.closest('form,dialog,[role=dialog],[role=alertdialog],[aria-modal="true"]'); } catch {}
+    if (!ctx && tagOf(hit.control) !== 'FORM' && MONEY_ACTION_RE.test(hit.words)) return { allow: true, hit, commit: false, note: 'opens the approved payment\'s flow' };
+    return { refuse: true, hit, why: `this page does not show the approved payment (${ap.amount} to ${ap.payee}${s.payee ? '; the amount differs' : s.amount ? '; the payee differs' : ''})` };
+  }
+
   const maskFor = (kind) => (kind === 'password' ? PASSWORD_MASK : CARD_MASK);
   // `value` as it may leave FastLink: the mask (or '' when empty) for a card/password field.
   function maskValue(el, value) {
@@ -202,7 +296,7 @@
   const api = Object.freeze({
     CARD_MASK, PASSWORD_MASK, NUMBER_MASK, REQUEST_MASK, PAYMENT_HOSTS: Object.freeze(PAYMENT_HOSTS.slice()),
     isPaymentUrl, inPaymentFrame, fieldKind, maskValue, holdsCardField, redactText, redactDeep, redactBody, luhn,
-    isPayControl, docIsCheckout,
+    isPayControl, docIsCheckout, isMoneyPage, moneyAction, moneyShows, moneyVerdict, amountRe,
     source: `(${installCardMask.toString()})();`,
   });
   try {

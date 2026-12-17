@@ -47,6 +47,36 @@ const gateRefusal = (el, what) => {
   };
 };
 
+// The money guard's state for this call (moneyGuard.js, operator build; set by the service worker only: a caller's
+// __money is dropped there). Null: no money guard. Set: every element a click / Enter would activate is judged by
+// CM.moneyVerdict, whatever named it; MONEY_NOTE carries an allowed money action back to the service worker.
+let MONEY = null, MONEY_NOTE = null;
+const moneyRefusal = (el, what) => {
+  if (!MONEY || !el || el.nodeType !== 1) return null;
+  const v = CM.moneyVerdict(el, MONEY);
+  if (!v) return null;
+  const label = JSON.stringify(String(v.hit.words || '').slice(0, 60));
+  if (v.allow) { MONEY_NOTE = { allowed: `${label}: ${v.note}`, commit: !!v.commit, card: MONEY.approval && MONEY.approval.card }; return null; }
+  return {
+    error: `${what} refused by the money guard: ${label} ${v.hit.why} (${location.hostname}), and ${v.why}. Nothing was done on the page.`,
+    code: 'money_guard', target: label,
+    hint: 'STOP: report this to the owner and wait. Never reach the same control another way (its id, a selector, coordinates, a key, page JavaScript): every route is judged by the element itself. A money action needs the owner\'s approval of this exact payment (amount + payee), given to the session when it starts.',
+  };
+};
+// The element Enter / Space would activate: a focused control itself, or a text field's form (implicit submission).
+const keyTarget = (el, key) => {
+  if (!el || el.nodeType !== 1) return null;
+  if (key === ' ' || key === 'Space' || key === 'Spacebar') return el;
+  if (!/^(Enter|NumpadEnter|\r|\n)$/.test(key)) return null;
+  const tag = el.tagName;
+  if ((tag === 'INPUT' && !/^(submit|button|image|reset|checkbox|radio)$/i.test(el.type || 'text')) || tag === 'SELECT') {
+    const form = el.form || (el.closest && el.closest('form'));
+    if (!form) return el;
+    return form.querySelector('button:not([type]),button[type=submit],input[type=submit],input[type=image]') || form;
+  }
+  return el;
+};
+
 // `a:not([href])` = a script-driven click target (jQuery UI's datepicker Prev/Next,
 // old paginators): indexed as a WEAK entry — ranked below every real control.
 const SELECTOR = 'a[href],a:not([href]),button,input:not([type="hidden"]),select,textarea,[contenteditable="true"],[contenteditable=""],[role="button"],[role="link"],[role="checkbox"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="tab"],[role="textbox"],[role="searchbox"],[role="combobox"],[role="switch"],[role="option"],[role="radio"],[onclick],[tabindex]:not([tabindex="-1"])';
@@ -1833,6 +1863,8 @@ const elById = (id) => INDEX.byId.get(id);
 
 async function runPageAction(action, args) {
  GATE = args && args.__gate && args.__gate.block === true ? args.__gate : null;
+ MONEY = args && args.__money && typeof args.__money === 'object' ? args.__money : null;
+ MONEY_NOTE = null;
  WROTE = null;
  try {
   initIndex();
@@ -3006,6 +3038,7 @@ async function runPageAction(action, args) {
     const key = args.key;
     if (!key) return { error: 'key required' };
     const el = document.activeElement || document.body;
+    { const g = moneyRefusal(keyTarget(el, key), 'fast_key_press ' + key); if (g) return g; }
     const urlBefore = location.href;
     const opts = keyInit(key);
     const notCancelled = el.dispatchEvent(new KeyboardEvent('keydown', opts));
@@ -3030,6 +3063,42 @@ async function runPageAction(action, args) {
     if (sug) Object.assign(head, sug);
     else if (key === 'Enter' || key === 'Tab') acSettle(el);   // submitted and no list left open
     return frontload(out, head);
+  }
+
+  // The money guard's look at what a coordinate click (x, y) or a typed Enter (key) would activate, before the
+  // service worker sends trusted input there. → { refused } | { ok, note }.
+  if (action === '__money_probe') {
+    let el = null;
+    if (args.pageOnly) {   // fast_evaluate: is this a money page, or does it hold any money action?
+      if (CM.isMoneyPage(document)) return { moneyPage: true };
+      let n = 0;
+      for (const c of document.querySelectorAll('button,a,[role=button],[role=link],[role=menuitem],input[type=submit],input[type=button],input[type=image]')) {
+        if (++n > 3000) return { moneyPage: true };   // too big to scan: treated as one
+        if (CM.moneyAction(c)) return { moneyPage: true };
+      }
+      return { moneyPage: false };
+    }
+    if (typeof args.x === 'number' && typeof args.y === 'number') {
+      el = document.elementFromPoint(args.x, args.y);
+      // a frame at that point: its document is not judged from here, so a money page refuses it
+      if (el && /^(IFRAME|FRAME|OBJECT|EMBED)$/.test(el.tagName) && MONEY && CM.isMoneyPage(document)) {
+        return { refused: { error: 'click refused by the money guard: the point is on an embedded frame of a money page, which the guard cannot judge from here. Nothing was done.', code: 'money_guard', hint: 'STOP and report to the owner; click by element (fast_click) if the action is approved.' } };
+      }
+    } else {
+      // the focused element, followed into frames: a frame's own document holds the real focus
+      let f = document.activeElement || document.body;
+      for (let d = 0; f && /^(IFRAME|FRAME)$/.test(f.tagName) && d < 8; d++) {
+        let inner = null;
+        try { inner = f.contentDocument && (f.contentDocument.activeElement || f.contentDocument.body); } catch { inner = null; }
+        if (!inner) {
+          return MONEY ? { refused: { error: `${args.what || 'action'} refused by the money guard: the focus is inside an embedded frame the guard cannot read, so what Enter would submit there cannot be judged. Nothing was typed.`, code: 'money_guard', hint: 'Type the text without a newline, then click the button by element (fast_click with frame). If a money action was refused, STOP and report to the owner.' } } : { ok: true };
+        }
+        f = inner;
+      }
+      el = keyTarget(f, args.key || 'Enter');
+    }
+    const g = moneyRefusal(el, args.what || 'action');
+    return g ? { refused: g } : { ok: true, note: MONEY_NOTE };
   }
 
   if (action === 'fast_wait') {
@@ -4329,7 +4398,7 @@ async function runPageAction(action, args) {
     // missed: the settle sees a quiet page and returns at once (live Oracle caff4e8f: the first
     // "Change image" click came back changed "none" in 18ms, the picker opened, the model clicked
     // again and closed it).
-    { const g = gateRefusal(el, 'click'); if (g) return g; }
+    { const g = gateRefusal(el, 'click') || moneyRefusal(el, 'click'); if (g) return g; }
     let reactCap = 0, layersBefore = null;
     try {
       if (el.closest('[aria-haspopup]:not([aria-haspopup="false"]),[aria-expanded],[aria-controls],[aria-owns]')) reactCap = REACT_OPENER_MS;
@@ -5090,6 +5159,8 @@ if (typeof window !== 'undefined') {
     try {
       const tAct = nowMs();
       let r = withIdStale(await runPageAction(action, args), args);
+      // an allowed money action rides back to the service worker (moneyGuard.js spends the approval on a commit)
+      if (MONEY_NOTE && r && typeof r === 'object' && !r.error && action !== '__money_probe') r = { ...r, moneyGuard: MONEY_NOTE };
       phase('actionMs', nowMs() - tAct);
       if (write && before && r && typeof r === 'object' && !r.error && !r.dryRun) {
         const t = nowMs();

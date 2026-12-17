@@ -1,4 +1,5 @@
-"""Run: python3 hooks/test_fastlink_guard.py. HO-261215-130415-tm8h: a subagent is judged from its own transcript."""
+"""Run: python3 hooks/test_fastlink_guard.py. HO-261215-130415-tm8h: a subagent is judged from its own transcript.
+HO-261216-182846-x2q7: money moved to the extension (v3)."""
 import json, os, subprocess, sys, tempfile
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fastlink_guard.py")
@@ -60,5 +61,12 @@ r = run("fast_tab", WA, main, agent="../../etc")
 check("a junk agent_id never leaves the session folder (uses the parent's)", r and "id 77" in r, r)
 r = run("fast_click_xy", {"x": 1, "y": 2}, main, agent="a1")
 check("other rules unchanged: coordinate clicks blocked", r and "coordinate" in r, r)
+# v3 (HO-261216-182846): money is the extension's money guard, judged by the element; the hook no longer reads it
+r = run("fast_click", {"text": "Send a Wire/ACH"}, main)
+check("money text is not judged here any more (the extension judges the element)", r is None, r)
+r = run("fast_click", {"text": "Cancel trip"}, main)
+check("cancel-a-booking text is still blocked", r and "destructive" in r and "another way" in r, r)
+r = run("fast_click_xy", {"x": 1, "y": 2}, main)
+check("the coordinate refusal no longer recommends fast_evaluate", r and "fast_evaluate" not in r and "stop and report" in r, r)
 print("%d failed" % fails)
 sys.exit(1 if fails else 0)

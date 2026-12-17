@@ -24,6 +24,29 @@ export const CLIENT_NAME = `fastlink-helper@${hostname()}`;
 // Tools whose own `tabId` argument names the tab to act on — shown to the model, never filled in.
 const NATIVE_TAB_ARG = new Set(['fast_switch', 'fast_close']);
 // Tools that don't act on an existing page: never get this session's tab.
+// The money guard's approval (fast-ext/src/moneyGuard.js, HO-261216-182846): the token this session was started with
+// (env FASTLINK_MONEY_APPROVAL, minted by money-approve.js on the owner's yes) rides on every call and every fast_batch
+// step; one the model wrote is dropped, so only the owner's yes can approve a payment.
+export function withMoneyApproval(args, token) {
+  const set = (a) => {
+    if (!a || typeof a !== 'object') return;
+    delete a.moneyApproval;
+    if (token) a.moneyApproval = token;
+  };
+  const steps = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const st of list) {
+      if (!st || typeof st !== 'object') continue;
+      if (st.args && typeof st.args === 'object') { st.args = { ...st.args }; set(st.args); }
+      else if (st.name && token) st.args = { moneyApproval: token };
+      steps(st.then); steps(st.else);
+    }
+  };
+  set(args);
+  if (Array.isArray(args.actions)) { args.actions = args.actions.map((st) => (st && typeof st === 'object' ? { ...st } : st)); steps(args.actions); }
+  return args;
+}
+
 const NO_TAB = new Set(['fast_status', 'fast_list', 'fast_tab', 'fast_feedback', 'fast_handoff_wait', 'fast_handoff_cancel', 'fast_update', 'fast_watch_read', 'fast_watch_stop', ...NATIVE_TAB_ARG]);
 // Results that tell us which tab this session now works in.
 const LEARNS_TAB = new Set(['fast_tab', 'fast_nav', 'fast_switch']);
@@ -202,6 +225,8 @@ export function createHelper({ loadAgent, pairCommand, lastBrowserStore = { get:
       injectedTab = myTab.get(key);
       args.tabId = injectedTab;
     }
+
+    withMoneyApproval(args, process.env.FASTLINK_MONEY_APPROVAL);
 
     // fast_upload names files on this machine (`paths`); they are read here, from the upload folder only.
     let callArgs = args;

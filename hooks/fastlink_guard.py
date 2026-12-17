@@ -3,13 +3,17 @@
 Written 2026-08-17 after a blind fast_click_xy on aa.com landed two screens
 into canceling a real flight reservation. Two rules:
   1. Coordinate clicks are never allowed. Click by element index instead.
-  2. Actions that cancel a trip or booking, kill an account, or move money
-     must be confirmed. Whole words only: a plain Cancel button, DataTransfer,
-     or `cancelable` pass (Alex, 2026-09-23).
-     Money needs a commit verb next to a money word ("Send wire", "Approve
-     payment"). A bare "Wire" menu or "Download transactions" passes: reading
-     a bank portal is not moving money (Alex, 2026-09-25).
+  2. Actions that cancel a trip or booking or kill an account must be
+     confirmed. Whole words only: a plain Cancel button, DataTransfer, or
+     `cancelable` pass (Alex, 2026-09-23).
+Money is NOT judged here: the call's text cannot see what an element id, ref,
+coordinate or key press reaches (HO-261216-182846: a refused 'Send a Wire/ACH'
+was clicked again by its element id). The FastLink extension's money guard
+(fast-ext/src/moneyGuard.js, operator build on mac/mac-2) judges the element
+itself and needs a money approval scoped to one card (env
+FASTLINK_MONEY_APPROVAL, minted by fast-dxt/server/money-approve.js).
 """
+# version 3 (2026-12-16): money moved to the extension's money guard; FASTLINK_MONEY_APPROVED retired
 # version 2 (2026-12-15): a subagent is judged from its own transcript (own_transcript)
 import json
 import os
@@ -17,14 +21,11 @@ import re
 import sys
 
 BOOKING = r"trip|flight|reservation|booking|ticket|itinerary|subscription|membership|account|policy"
-MONEY = r"wire|transfer|payment|payoff|withdrawal|funds|ach"
-COMMIT = r"send|submit|approve|release|initiate|authori[sz]e|execute|confirm|make|process|schedule"
 DESTRUCTIVE = re.compile(
     r"\bcancel\w*\b.{0,40}?\b(?:%s)s?\b|\b(?:%s)s?\b.{0,40}?\bcancel\w*\b|"
     r"\b(?:delete|close|deactivate|terminate)[-_ ]?(?:my[-_ ]?)?account\b|"
-    r"\b(?:%s)\w*\b.{0,40}?\b(?:%s)s?\b|\b(?:%s)s?\b.{0,40}?\b(?:%s)\w*\b|"
     r"\bsell[-_ ]?all\b|\brevoke\b"
-    % (BOOKING, BOOKING, COMMIT, MONEY, MONEY, COMMIT),
+    % (BOOKING, BOOKING),
     re.I | re.S,
 )
 
@@ -108,8 +109,9 @@ def main():
             "Blocked: blind coordinate clicking is disabled. On 2026-08-17 a "
             "fast_click_xy aimed at 'Check in' hit 'Cancel trip' 99px away and "
             "opened aa.com's flight-cancellation flow. Take a fresh "
-            "fast_snapshot and click the element by its index, or use "
-            "fast_evaluate to dispatch a click on the resolved element."
+            "fast_snapshot and click the element by its id (fast_click). "
+            "A refused action means stop and report to Alex, never another "
+            "route to the same control."
         )
 
     # mac1 and mac2 are profiles of the same Chrome app, so focus on either
@@ -176,19 +178,12 @@ def main():
         str(v) for v in args.values() if isinstance(v, (str, int, float))
     )
     hit = DESTRUCTIVE.search(haystack)
-    # The inbox agent's Zelle session runs only after Alex taps Send on the
-    # payment card; it sets this so its Pay and top-up Transfer go through
-    # (2026-10-25 the guard stopped a 5720 -> 9738 top-up mid-payment).
-    # Cancel and account-closing actions stay blocked.
-    if hit and os.environ.get("FASTLINK_MONEY_APPROVED") == "1" and not re.search(
-        r"cancel|delete|close|deactivate|terminate|revoke|sell", hit.group(0), re.I
-    ):
-        hit = None
     if hit:
         deny(
             "Blocked: this browser action targets '%s', which reads as "
             "destructive. Show the user the page and get explicit confirmation "
-            "for this specific action before proceeding." % hit.group(0)
+            "for this specific action before proceeding. Do not reach the "
+            "same control another way (id, coordinates, keys, JavaScript)." % hit.group(0)
         )
 
     sys.exit(0)

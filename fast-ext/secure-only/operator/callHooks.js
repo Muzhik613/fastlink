@@ -4,6 +4,7 @@
 // Calls run unsealed, exactly as in the normal build; the hello says evaluate:"on" or why
 // not, and the relay lists and forwards fast_evaluate only when it says "on".
 import { evaluate, userScriptsAllowed } from './secure/evaluate.js';
+import { MONEY_KEY_HEX } from './secure/moneyKey.js';
 
 const USER_SCRIPTS_CHECK_MS = 30_000;
 const EVAL_OFF_USER_SCRIPTS = 'off: turn on "Allow User Scripts" (chrome://extensions → FastLink → Details)';
@@ -28,3 +29,7 @@ export function runCall(msg, submit, _resolveTarget) {
 export const showCallDetails = true;
 
 export const extraActions = { fast_evaluate: evaluate };
+
+// The money guard (moneyGuard.js) is ON: every money action needs a money approval signed with this machine's key
+// (~/.fastlink/money-key, written into src/secure/moneyKey.js by build-operator.sh). No key = every money action refused.
+export const moneyGuard = { keyHex: MONEY_KEY_HEX };
