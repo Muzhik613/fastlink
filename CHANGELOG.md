@@ -13,7 +13,11 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 
 ## 2026-12-17 — extension 0.4.73: fast_switch focus can no longer hang (HO-261217-090540-dk97)
 - **What:** each chrome.windows / tabs.update / scripting probe call in fast_switch focus (raiseWindow, the visibility probe, the window state read) is bounded to 1 s (`bounded()` in tab.js). An unanswered call is treated as no result: the switch returns with its pin set, without visible/windowState.
-- **Why:** the 8:57 aliya-sites bank reads (Azure VM, no RDP session) failed with "fast_switch: no answer in 30s". The calls queued behind the hung switch then expired ("sealed: request arrived after its deadline").
+- **Why:** a precaution for 0.4.72 browsers (mac, mac-2, hvm). It was first suspected in the 8:57 aliya-sites failures ("fast_switch: no answer in 30s"), but aliya runs 0.4.32-secure, so 0.4.72 was not their cause (HO-261217-092712-k6vv).
+
+## 2026-12-17 — secure build 0.4.73-secure for aliya; build-secure.sh skips _metadata (HO-261217-092712-k6vv)
+- **What:** `scripts/build-secure.sh` leaves out `fast-ext/_metadata` (a CRX install's verified contents, never source; Chrome refuses an unpacked folder that holds it). Built 0.4.73-secure for aliya. sealed.js / lock.js are unchanged since 0.4.32, so an in-place install keeps the pairing and lock.
+- **Why:** the relay audit for aliya on 12-17 shows the socket did not drop. 08:57–09:03 had 189 sealed calls answered and 2 relay timeouts (0 on 12-14/15/16); 09:18 had 34 answered and 1 timeout. `lastSeen` changes only on a socket connect (auth.js touchDevice), so a frozen lastSeen means a steady socket, not a stalled one.
 
 ## 2026-12-17 — extension 0.4.72: fast_switch focus restores a minimized window and reports whether the page is visible (HO-261217-042139-27n3)
 - **What:** `src/actions/tab.js` NEW `raiseWindow`: a minimized window is restored (`state:'normal'`) before `focused:true` (fast_switch focus and fast_tab foreground). fast_switch's result now carries `visible` (document.visibilityState, re-read for up to 1.5 s), `windowState` and a note naming why a page is still hidden (covered by another window or an always-on-top panel, another Space, a locked screen). fast_list rows carry `windowState`.

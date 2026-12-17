@@ -13,7 +13,7 @@ OUT="$ROOT/dist/fastlink-secure"
 (cd "$ROOT/fast-ext" && node --test test/*.test.js >/dev/null) || { echo "fast-ext tests failed; not building"; exit 1; }
 
 rm -rf "$OUT" && mkdir -p "$OUT"
-(cd "$ROOT/fast-ext" && tar cf - --exclude=./test --exclude=./store --exclude=./scripts --exclude=./dist --exclude=./secure-only --exclude=./node_modules --exclude='*.md' .) | tar xf - -C "$OUT"
+(cd "$ROOT/fast-ext" && tar cf - --exclude=./test --exclude=./store --exclude=./scripts --exclude=./dist --exclude=./secure-only --exclude=./node_modules --exclude=./_metadata --exclude='*.md' .) | tar xf - -C "$OUT"
 
 # The secure-only code over the normal tree, and the lock card's script on the options page.
 cp -R "$ROOT/fast-ext/secure-only/src/." "$OUT/src/"
