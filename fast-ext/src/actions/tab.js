@@ -43,11 +43,18 @@ export async function handleTabAction(action, args = {}) {
 // screenshottable. Window-focus is INDEPENDENT of the targetTab pin: pinning
 // routes actions, focusing decides what's on-screen — we do both, separately.
 async function focusTabWindow(tab) {
+  if (tab?.windowId !== undefined) await raiseWindow(tab.windowId);
+}
+
+// Raise a window: a MINIMIZED one is restored first. `focused:true` alone does not take a window out of the Dock on
+// macOS, so its tabs stayed document.visibilityState "hidden" however often they were switched to (HO-261217-042139:
+// a WhatsApp Web video upload needs the tab visible; three sends stopped at an empty composer).
+export async function raiseWindow(windowId) {
   try {
-    if (tab?.windowId !== undefined) {
-      await chrome.windows.update(tab.windowId, { focused: true });
-    }
+    const w = await chrome.windows.get(windowId);
+    if (w.state === 'minimized') await chrome.windows.update(windowId, { state: 'normal' });
   } catch {}
+  try { await chrome.windows.update(windowId, { focused: true }); } catch {}
 }
 
 // chrome.tabs.create RESOLVES BEFORE the navigation commits: the new tab's `.url`
@@ -233,6 +240,8 @@ async function navigateTab({ url, waitMs, tabId: callTabId }) {
 // The CURRENT window's tabs come FIRST: callers that take "the first active tab" when nothing is
 // pinned (fast-dxt/server/batch.js tabUrl) keep meaning the current window, as before.
 // Then the page targets that are not tabs (the Google Pay payment sheet): {targetId, kind:'sheet', …}.
+const VISIBLE_WAIT_MS = 1500;
+
 async function listTabs(args = {}) {
   const all = await chrome.tabs.query({});
   let cur = new Set();
@@ -242,10 +251,14 @@ async function listTabs(args = {}) {
   // `trail`: the tab's timestamped URL changes (trail.js ring, ≤50) — a watcher
   // polling every few seconds still sees a 2s stop.
   const sheets = await listSheets(Array.isArray(args.sheetHosts) ? args.sheetHosts : null);
+  // windowState: 'normal' | 'maximized' | 'fullscreen' | 'minimized' (a minimized window's tabs are all hidden)
+  const winState = new Map();
+  try { for (const w of await chrome.windows.getAll()) winState.set(w.id, w.state); } catch {}
   const rows = await Promise.all(tabs.map(async t => {
     const trail = await trailOf(t.id);
     return {
       id: t.id, windowId: t.windowId, url: t.url, title: t.title, active: t.active,
+      ...(winState.has(t.windowId) ? { windowState: winState.get(t.windowId) } : {}),
       status: t.status,   // 'loading' | 'complete': the relay's batch waits on it after a navigation
       ...(t.id === pinnedId ? { targetTab: true } : {}),
       ...(trail.length ? { trail } : {}),
@@ -311,20 +324,33 @@ async function switchTab(args = {}) {
   }
   // Bringing the tab to the foreground is best-effort — if the user clicks
   // away, the pin (not focus) is what routes subsequent actions.
-  try {
-    await chrome.tabs.update(target.id, { active: true });
-    if (target.windowId !== undefined) await chrome.windows.update(target.windowId, { focused: true });
-  } catch {}
+  try { await chrome.tabs.update(target.id, { active: true }); } catch {}
+  if (target.windowId !== undefined) await raiseWindow(target.windowId);
   const out = { id: target.id, tabId: target.id, url: target.url, title: target.title, targetTab: target.id };
-  // Did the page really get focus? Chrome can raise its own window but cannot take
-  // the screen from another app (macOS forbids it), and then key presses do not
-  // reach the page (fb#32 mac1: focus:true came back ok, fast_type got no keys).
-  try {
-    const [r] = await chrome.scripting.executeScript({ target: { tabId: target.id, frameIds: [0] }, world: 'ISOLATED', func: () => document.hasFocus() });
-    if (r && r.result === false) {
-      out.pageFocused = false;
-      out.note = 'the tab is in front of its window, but Chrome is not the focused app (another app is in front, the screen is locked, or Chrome is on another Space): key presses will not reach it until the user clicks into the Chrome window';
-    } else if (r && r.result === true) out.pageFocused = true;
-  } catch {}
+  // Did the page really get focus, and is it really visible? Chrome can raise its own window but cannot take the
+  // screen from another app (macOS forbids it), and then key presses do not reach the page (fb#32 mac1: focus:true
+  // came back ok, fast_type got no keys). A page whose window is covered (an always-on-top panel counts), on another
+  // Space or still minimized stays visibilityState "hidden": uploads and media that need a visible page then stall.
+  // Visibility follows the window a moment after it is restored, so it is read again for up to VISIBLE_WAIT_MS.
+  const probe = async () => {
+    try {
+      const [r] = await chrome.scripting.executeScript({ target: { tabId: target.id, frameIds: [0] }, world: 'ISOLATED', func: () => ({ focus: document.hasFocus(), vis: document.visibilityState }) });
+      return r?.result || null;
+    } catch { return null; }
+  };
+  let p = await probe();
+  for (const t0 = Date.now(); p && p.vis === 'hidden' && Date.now() - t0 < VISIBLE_WAIT_MS;) { await new Promise((r) => setTimeout(r, 150)); p = await probe(); }
+  if (p) {
+    out.pageFocused = p.focus === true;
+    out.visible = p.vis === 'visible';
+    let state = null;
+    try { state = (await chrome.windows.get(target.windowId)).state; } catch {}
+    if (state) out.windowState = state;
+    if (!out.visible) {
+      out.note = `the tab is active in its window, but the page is still hidden (visibilityState "hidden"${state ? `, window ${state}` : ''}): the window is covered by another window (an always-on-top panel counts), on another Space, or the screen is locked. Uploads and media that need a visible page will stall until it is uncovered.`;
+    } else if (!out.pageFocused) {
+      out.note = 'the tab is visible, but Chrome is not the focused app (another app is in front): key presses will not reach it until the user clicks into the Chrome window';
+    }
+  }
   return out;
 }

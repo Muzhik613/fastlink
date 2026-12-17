@@ -11,6 +11,11 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-17 — extension 0.4.72: fast_switch focus restores a minimized window and reports whether the page is visible (HO-261217-042139-27n3)
+- **What:** `src/actions/tab.js` NEW `raiseWindow`: a minimized window is restored (`state:'normal'`) before `focused:true` (fast_switch focus and fast_tab foreground). fast_switch's result now carries `visible` (document.visibilityState, re-read for up to 1.5 s), `windowState` and a note naming why a page is still hidden (covered by another window or an always-on-top panel, another Space, a locked screen). fast_list rows carry `windowState`.
+- **Why:** on Alex's Mac, the WhatsApp Web window ("mac", tab 712551300) sat off screen (CoreGraphics: onscreen 0), so the page stayed visibilityState "hidden". `focused:true` does not take a minimized window out of the Dock, and the AppleScript "activate" didn't either. Three sends of a video to Aryeh Zaslavsky stopped at an empty composer, as did the Shulman status video at 19:01 the day before.
+- **Verified:** NEW `test/e2e-raise.mjs`: a tab in a minimized window, fast_list shows `windowState:"minimized"`, fast_switch focus:true restores it and reports visible/windowState (3/3). Unit 138.
+
 ## 2026-12-16 — extension 0.4.71: money guard lets sign-in / code steps and pre-Review payment steps through (HO-261216-190352-6vvf, HO-261216-190430-mnea)
 - **What:** `cardMask.js`:
   - sign-in and code steps are never money: a control whose words are about a code / sign-in / verification ("Send Code", "Sign In", "Verify"), or one in a form holding a password or one-time-code field, while no payment is staged on the page (a code step inside a payment that shows its amount stays money: it passes in the 2-minute grace after the approved send);
