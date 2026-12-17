@@ -140,7 +140,12 @@
   //   • its own words say so ("Send a Wire/ACH", "Make payment", "Transfer funds", "Pay $25"), or
   //   • it is a pay / place-order control (isPayControl), or
   //   • it is a bare commit ("Send", "Confirm", "Submit", …) on a MONEY PAGE (a bank or payment site, or a page with
-  //     an amount field and wire / transfer / payment words), or a form submitted by Enter on such a page.
+  //     an amount field or a stated payment amount, and wire / transfer / payment words), or a form submitted by Enter
+  //     on such a page.
+  // Never money: sign-in and code steps, i.e. a control whose words are about a code / sign-in / verification
+  // ("Send Code", "Sign in", "Verify"), or one in a form holding a password or one-time-code field (HO-261216-190352),
+  // while no payment is staged on the page. A code step INSIDE a payment (its amount on the page) stays money: it
+  // passes in the 2-minute grace after the approved send, or where the approved payee and amount show.
   // How the call named the element (text, id, ref, selector, x/y, a key) never matters: the element does
   // (HO-261216-182846: a refused 'Send a Wire/ACH' was clicked again by its element id).
   const MONEY_W = 'wires?|transfers?|payments?|payoffs?|withdrawals?|funds|ach|zelle|remittances?';
@@ -149,6 +154,10 @@
   const BARE_COMMIT_RE = /\b(?:send|submit|confirm|approve|authori[sz]e|pay|transfer|wire|release|execute|complete)\b/i;
   const MONEY_PAGE_RE = /\b(?:wire|transfer|payment|payee|recipient|zelle|ach|routing)\b/i;
   const AMOUNT_RE = /\bamount\b/i;
+  const SIGN_IN_RE = /\b(?:code|passcode|otp|one[- ]?time|verification|verify|sign[- ]?(?:in|on)|log[- ]?in|password|passkey|security (?:question|key)|remember (?:me|this device)|text me|call me)\b/i;
+  // A payment being reviewed: an amount stated next to "Amount" or a send / pay / transfer verb ("Amount $175.00",
+  // "Send $175.00 to …"). Balances and past activity ("You sent $50") are not it.
+  const STAGED_RE = /\b(?:amount|total)\b[^\n$€£]{0,40}[$€£]\s?\d|\b(?:send|sending|pay|paying|transfer|transferring|wire|wiring)\b[^\n$€£]{0,30}[$€£]\s?\d/i;
   const BANK_HOSTS = [
     'bankofamerica.com', 'chase.com', 'wellsfargo.com', 'citi.com', 'citibank.com', 'capitalone.com', 'usbank.com',
     'pnc.com', 'tdbank.com', 'truist.com', 'schwab.com', 'fidelity.com', 'ally.com', 'discover.com',
@@ -172,19 +181,31 @@
     let host = '';
     try { host = String(doc.location.hostname || '').toLowerCase(); } catch {}
     if (host && hostIn(host, BANK_HOSTS)) return true;
-    return amountFields(doc).length > 0 && MONEY_PAGE_RE.test(docText(doc));
+    const text = docText(doc);
+    return (amountFields(doc).length > 0 || STAGED_RE.test(text)) && MONEY_PAGE_RE.test(text);
   }
+  // Has the payment reached its amount: an amount field holding one, or an amount stated for review?
+  function paymentStaged(doc) {
+    if (amountFields(doc).some((f) => Number(String(f.value || '').replace(/[^\d.]/g, '')) > 0)) return true;
+    return STAGED_RE.test(docText(doc));
+  }
+  // A sign-in or code form: it holds a password or one-time-code field (fieldKind 'password').
+  const signInForm = (form) => { try { return !!form && Array.from(form.querySelectorAll('input')).some((f) => fieldKind(f) === 'password'); } catch { return false; } };
   const wordsOf = (c) => [attr(c, 'aria-label'), tagOf(c) === 'INPUT' ? c.value : (c.innerText || c.textContent), attr(c, 'title')]
     .map((x) => String(x || '').replace(/\s+/g, ' ').trim()).filter(Boolean).join(' ').slice(0, 300);
   // → { control, words, why } when activating `el` (a control, anything inside one, or a FORM submitted by Enter) moves money
   function moneyAction(el) {
     if (!el || el.nodeType !== 1) return null;
-    if (tagOf(el) === 'FORM') return isMoneyPage(el.ownerDocument) ? { control: el, words: 'the form (submitted by Enter)', why: 'submits a form on a money page' } : null;
+    // a sign-in / code form is not money, unless a payment is staged on the page (a code step INSIDE a payment)
+    if (tagOf(el) === 'FORM') return !(signInForm(el) && !paymentStaged(el.ownerDocument)) && isMoneyPage(el.ownerDocument) ? { control: el, words: 'the form (submitted by Enter)', why: 'submits a form on a money page' } : null;
     let c = null;
     try { c = el.closest(CONTROL_SEL); } catch {}
     if (!c) return null;
     const words = wordsOf(c);
     if (MONEY_ACTION_RE.test(words)) return { control: c, words, why: 'its words move money' };
+    let form = null;
+    try { form = c.form || c.closest('form'); } catch {}
+    if ((SIGN_IN_RE.test(words) || signInForm(form)) && !paymentStaged(c.ownerDocument)) return null;
     if (isPayControl(c)) return { control: c, words, why: 'a pay / place-order control' };
     if (words.length <= 40 && BARE_COMMIT_RE.test(words) && isMoneyPage(c.ownerDocument)) return { control: c, words, why: 'a commit button on a money page' };
     return null;
@@ -210,8 +231,8 @@
   //   no approval                      → refused
   //   committed (approved payment confirmed in the last 2 min) → allowed (a code / final confirm step)
   //   the page shows payee AND amount  → allowed; this click commits the approval (it is spent 2 min later)
-  //   outside any form / dialog, the control's own words name the money flow ("Send a Wire/ACH") → allowed (opens it)
-  //   anything else                    → refused: this page is not the approved payment
+  //   no amount on the page yet (opening the flow, picking the recipient: "Send a Wire/ACH", Zelle's "Pay") → allowed
+  //   an amount on the page, not this payee + amount → refused: this page is not the approved payment
   function moneyVerdict(el, money) {
     const hit = moneyAction(el);
     if (!hit) return null;
@@ -220,9 +241,7 @@
     if (money.committed) return { allow: true, hit, commit: false, note: 'a confirm step of the approved payment' };
     const s = moneyShows(hit.control.ownerDocument, ap);
     if (s.payee && s.amount) return { allow: true, hit, commit: true, note: 'the approved payment' };
-    let ctx = null;
-    try { ctx = hit.control.form || hit.control.closest('form,dialog,[role=dialog],[role=alertdialog],[aria-modal="true"]'); } catch {}
-    if (!ctx && tagOf(hit.control) !== 'FORM' && MONEY_ACTION_RE.test(hit.words)) return { allow: true, hit, commit: false, note: 'opens the approved payment\'s flow' };
+    if (!paymentStaged(hit.control.ownerDocument)) return { allow: true, hit, commit: false, note: 'a step of the approved payment before its amount' };
     return { refuse: true, hit, why: `this page does not show the approved payment (${ap.amount} to ${ap.payee}${s.payee ? '; the amount differs' : s.amount ? '; the payee differs' : ''})` };
   }
 
@@ -296,7 +315,7 @@
   const api = Object.freeze({
     CARD_MASK, PASSWORD_MASK, NUMBER_MASK, REQUEST_MASK, PAYMENT_HOSTS: Object.freeze(PAYMENT_HOSTS.slice()),
     isPaymentUrl, inPaymentFrame, fieldKind, maskValue, holdsCardField, redactText, redactDeep, redactBody, luhn,
-    isPayControl, docIsCheckout, isMoneyPage, moneyAction, moneyShows, moneyVerdict, amountRe,
+    isPayControl, docIsCheckout, isMoneyPage, moneyAction, moneyShows, moneyVerdict, amountRe, paymentStaged,
     source: `(${installCardMask.toString()})();`,
   });
   try {

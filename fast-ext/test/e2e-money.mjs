@@ -40,7 +40,26 @@ const PAGE = (u) => {
 <a id=entry href="#" onclick="event.preventDefault();window.c=(window.c||0)+1">Send a Wire/ACH</a>
 <button id=dl type=button onclick="window.d=(window.d||0)+1">Download statements</button></body></html>`;
 };
-const srv = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(PAGE(req.url)); });
+// BofA Zelle look-alike (HO-261216-190430), served as secure.bankofamerica.com (a bank host): sign-in with a code,
+// the recipient page (a bare "Pay" per row, a balance and past activity, no amount yet), the amount page, Review, Send.
+let zsent = 0;
+const ZPAGE = (u) => {
+  const q = new URL(u, 'http://x'), p = q.searchParams.get('p') || '', a = q.searchParams.get('a') || '';
+  const page = (b) => `<!doctype html><html><head><title>Bank of America</title></head><body>${b}</body></html>`;
+  if (q.pathname === '/zelle/signin') return page(`<h1>Sign in</h1><form onsubmit="event.preventDefault();window.si=(window.si||0)+1">
+<label for=uid>Online ID</label><input id=uid> <label for=pw>Passcode</label><input id=pw type=password autocomplete=current-password>
+<button type=submit>Sign In</button></form>
+<form onsubmit="event.preventDefault();window.vc=(window.vc||0)+1"><p>We'll text you a code.</p><button type=button onclick="window.sc=(window.sc||0)+1">Send Code</button>
+<label for=otp>Enter code</label><input id=otp autocomplete=one-time-code> <button type=submit>Submit</button></form>`);
+  if (q.pathname === '/zelle/recipients') return page(`<h1>Send money with Zelle</h1><p>Checking balance $1,234.00</p><p>Recent activity: You sent $50.00 to Mom</p>
+<ul><li>Chaya Gross <button onclick="location='/zelle/amount?p=Chaya%20Gross'">Pay</button></li><li>Bob Smith <button onclick="location='/zelle/amount?p=Bob%20Smith'">Pay</button></li></ul>`);
+  if (q.pathname === '/zelle/amount') return page(`<h1>Send to ${p}</h1><form action="/zelle/review"><input type=hidden name=p value="${p}"><label for=za>Amount</label><input id=za name=a> <button type=submit>Continue</button></form>`);
+  if (q.pathname === '/zelle/review') return page(`<h1>Review</h1><p>Send $${a} to ${p}</p><p>From: Checking ...1234</p><form action="/zelle/sent"><button type=submit>Send</button></form>`);
+  if (q.pathname === '/zelle/review-code') return page(`<h1>Confirm</h1><p>Send $${a} to ${p}</p><form action="/zelle/sent"><label for=c2>Enter code</label><input id=c2 autocomplete=one-time-code><button type=submit>Confirm</button></form>`);
+  if (q.pathname === '/zelle/sent') { zsent++; return page('<h1>Sent</h1>'); }
+  return null;
+};
+const srv = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(ZPAGE(req.url) ?? PAGE(req.url)); });
 const wss = new WebSocketServer({ noServer: true });
 srv.on('upgrade', (req, sock, head) => wss.handleUpgrade(req, sock, head, (ws) => wss.emit('connection', ws, req)));
 srv.listen(PORT);
@@ -74,7 +93,7 @@ const check = (name, ok, detail = '') => { results.push([name, ok]); log(ok ? 'P
 
 const udd = mkdtempSync(path.join(tmpdir(), 'fl-money-'));
 const chrome = spawn(CHROME, [`--user-data-dir=${udd}`, `--load-extension=${EXT}`, `--disable-extensions-except=${EXT}`, `--remote-debugging-port=${CDP}`,
-  '--headless=new', '--no-sandbox', '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  `--host-resolver-rules=MAP secure.bankofamerica.com 127.0.0.1`, '--headless=new', '--no-sandbox', '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
 
 try {
   let sw;
@@ -179,6 +198,45 @@ try {
   const again = await act('fast_click', { text: 'Send' });
   check('one use: after the payment the approval is spent', aged === 1 && refused(again) && /already used/.test(JSON.stringify(again)), `aged=${aged} ` + JSON.stringify(again).slice(0, 300));
   check('exactly one payment went through', (await counts()).s === 1, JSON.stringify(await counts()));
+
+  // ── BofA Zelle look-alike (HO-261216-190430) ──
+  const ZB = `http://secure.bankofamerica.com:${PORT}`;
+  const znav = async (u) => { await call(null, 'fast_nav', { tabId, url: ZB + u, noSnapshot: true }); await sleep(400); };
+  const zval = (e) => pev(e);
+  TOKEN = null;
+  await znav('/zelle/signin');
+  const sc = await act('fast_click', { text: 'Send Code', noSnapshot: true });
+  check('zelle, no approval: "Send Code" on the bank\'s sign-in is not money', !errOf(sc) && (await zval('window.sc||0')) === 1, JSON.stringify(sc).slice(0, 300));
+  const si = await act('fast_click', { text: 'Sign In', noSnapshot: true });
+  check('zelle, no approval: "Sign In" is not money', !errOf(si) && (await zval('window.si||0')) === 1, JSON.stringify(si).slice(0, 300));
+  await pev("document.getElementById('otp').focus()");
+  const ve = await act('fast_key_press', { key: 'Enter' });
+  check('zelle, no approval: Enter in the one-time-code field is not money', !refused(ve), JSON.stringify(ve).slice(0, 300));
+  const sb = await act('fast_click', { text: 'Submit', noSnapshot: true });
+  check('zelle, no approval: the code form\'s "Submit" is not money', !errOf(sb), JSON.stringify(sb).slice(0, 300));
+  await znav('/zelle/review-code?p=Bob%20Smith&a=500.00');
+  check('zelle, no approval: a code form INSIDE a staged payment ("Send $500 to Bob" + code + Confirm) is still money', refused(await act('fast_click', { text: 'Confirm' })));
+  await znav('/zelle/recipients');
+  check('zelle, no approval: a bare "Pay" on the recipient page refused', refused(await act('fast_click', { text: 'Pay', index: 0 })));
+  TOKEN = mint({ card: '974c848b11', amount: '175', payee: 'Chaya Gross', site: 'bankofamerica.com', minutes: 30 });
+  // wrong reviews first (the approval is not spent by a refusal)
+  await znav('/zelle/review?p=Bob%20Smith&a=175.00');
+  check('zelle, approved Chaya $175: Review for Bob Smith $175 refused', refused(await act('fast_click', { text: 'Send' })));
+  await znav('/zelle/review?p=Chaya%20Gross&a=1,750.00');
+  check('zelle, approved Chaya $175: Review for Chaya $1,750 refused', refused(await act('fast_click', { text: 'Send' })));
+  check('zelle: nothing sent yet', zsent === 0, 'zsent=' + zsent);
+  await znav('/zelle/recipients');
+  const pay = await act('fast_click', { text: 'Pay', index: 0, noSnapshot: true });
+  await sleep(600);
+  const onAmount = await zval('location.pathname + location.search');
+  check('zelle, approved: the bare "Pay" before Review passes (recipient page, no amount yet)', !errOf(pay) && /amount\?p=Chaya/.test(onAmount), JSON.stringify(pay).slice(0, 300) + ' at ' + onAmount);
+  await act('fast_fill', { match: 'Amount', value: '175.00', noSnapshot: true });
+  const cont = await act('fast_click', { text: 'Continue', noSnapshot: true });
+  await sleep(600);
+  check('zelle, approved: Continue to Review', !errOf(cont) && /review/.test(await zval('location.pathname')), JSON.stringify(cont).slice(0, 300));
+  const zsend = await act('fast_click', { text: 'Send', noSnapshot: true });
+  await sleep(600);
+  check('zelle, approved: Send on the Review page showing Chaya Gross $175.00 goes through', !errOf(zsend) && zsent === 1, `zsent=${zsent} ` + JSON.stringify(zsend).slice(0, 300));
 } catch (e) {
   check('rig', false, e.stack || e);
 } finally {

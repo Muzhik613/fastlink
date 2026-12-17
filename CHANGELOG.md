@@ -11,6 +11,15 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-16 — extension 0.4.71: money guard lets sign-in / code steps and pre-Review payment steps through (HO-261216-190352-6vvf, HO-261216-190430-mnea)
+- **What:** `cardMask.js`:
+  - sign-in and code steps are never money: a control whose words are about a code / sign-in / verification ("Send Code", "Sign In", "Verify"), or one in a form holding a password or one-time-code field, while no payment is staged on the page (a code step inside a payment that shows its amount stays money: it passes in the 2-minute grace after the approved send);
+  - "staged" also counts "Total …" and €/£ amounts;
+  - with a valid approval for the site, a money control passes while the payment has no amount yet (`paymentStaged`: no amount field holding one, no "Amount $…" / "Send $…" on the page), e.g. Zelle's bare "Pay" on the recipient page; once an amount is on the page, the page must show the approved payee AND amount. This replaces 0.4.70's "flow-opening control outside a form" rule;
+  - a page stating a payment amount ("Send $175.00 to …") with payment words is a money page even without an amount field.
+- **Why:** alex-boss flagged that the first real scoped payment ($175 Zelle to Chaya Gross, card 974c848b11, BofA) would be refused at BofA's "Send Code" (a bare "send" on a bank host) and at Zelle's bare "Pay" (no amount on the page yet); the payment is held until this ships.
+- **Verified:** `test/e2e-money.mjs` + a BofA Zelle look-alike served as secure.bankofamerica.com: without approval "Send Code", "Sign In", the code form's Submit / Enter pass, a code form inside a staged payment is refused, and the recipient "Pay" is refused; with the Chaya Gross $175 approval, Review pages for Bob $175 and Chaya $1,750 are refused, then recipient Pay → Amount → Continue → Review → Send goes through once.
+
 ## 2026-12-16 — extension 0.4.70: money guard judges the element on every route; card-scoped money approval (security, HO-261216-182846-x2q7)
 - **What:**
   - NEW `fast-ext/src/moneyGuard.js` (operator build only: `callHooks.js` `moneyGuard`; null in the normal and secure builds): every MONEY ACTION needs a money approval. The element is judged, never how the call named it: fast_click (text, id, role/tag, frame) and fast_key_press (Enter/Space on the focused control, Enter in a form field) in page.js; fast_click_xy (elementFromPoint) and fast_type with a newline (the focus, followed into frames) probed before the trusted input; fast_evaluate refused on a money page; the Google Pay sheet route needs the approval too; fast_batch steps take the same path.
