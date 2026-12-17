@@ -18,7 +18,7 @@ rm -rf "$OUT" && mkdir -p "$OUT"
 # The secure-only code over the normal tree, and the lock card's script on the options page.
 cp -R "$ROOT/fast-ext/secure-only/src/." "$OUT/src/"
 grep -q 'handleSealed' "$OUT/src/callHooks.js" || { echo "secure callHooks.js not installed"; exit 1; }
-sed -i 's#^</body>$#  <script type="module" src="src/secure/optionsLock.js"></script>\n</body>#' "$OUT/options.html"
+node -e 'const fs = require("fs"), f = process.argv[1]; fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(/^<\/body>$/m, "  <script type=\"module\" src=\"src/secure/optionsLock.js\"></script>\n</body>"));' "$OUT/options.html"   # node, not sed -i: BSD sed (macOS) differs
 grep -q 'src/secure/optionsLock.js' "$OUT/options.html" || { echo "could not add the lock card to options.html"; exit 1; }
 
 node -e '
