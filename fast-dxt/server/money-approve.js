@@ -73,7 +73,7 @@ export function check(token, now = Date.now()) {
 }
 
 // ── direct orders ─────────────────────────────────────────────────────────────
-export const ORDER_MAX_AGE_H = 6;
+export const ORDER_MAX_AGE_H = 26;   // an order given before Shabbos is paid after it (HO-261219-122517-2ihm); the ledger stops reuse
 export const ORDER_SPAN_MIN = 10;          // the notes of one spoken order are sent within this many minutes
 const ORDER_RE = /^\s*zelle\s+(.+?)\s+\$\s?(\d{1,7}(?:,\d{3})*(?:\.\d{1,2})?)\s*\.?\s*$/i;
 export const approvalsDir = () => path.join(path.dirname(keyFile()), 'approvals');

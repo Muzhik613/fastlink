@@ -44,7 +44,7 @@ test('a direct order from alex mints one token for that payee and amount; anythi
   assert.throws(() => M.mintOrder(rec('wa-3', { from: 'someone', text: 'Zelle kolbasov $6', ts: now }), { now }), /not from alex/);
   assert.throws(() => M.mintOrder(rec('wa-4', { from: 'alex', text: 'please zelle kolbasov $6 and more', ts: now }), { now }), /start with "Zelle"/);
   assert.throws(() => M.mintOrder(rec('wa-5', { from: 'alex', text: 'Zelle kolbasov 6', ts: now }), { now }), /payee list/);
-  assert.throws(() => M.mintOrder(rec('wa-6', { from: 'alex', text: 'Zelle kolbasov $6', ts: now - 7 * 3600_000 }), { now }), /older/);
+  assert.throws(() => M.mintOrder(rec('wa-6', { from: 'alex', text: 'Zelle kolbasov $6', ts: now - 27 * 3600_000 }), { now }), /older/);
   assert.throws(() => M.mintOrder(rec('wa-7', { from: 'alex', text: 'Zelle me $6', ts: now }), { now }), /too short/);
 });
 
@@ -84,7 +84,8 @@ test('a voice order over two notes ("Zell, Menachem, Stavnice, 2.50" + "Two doll
   assert.throws(() => M.mintOrder([path.join(dir, 'wa-AAA.json')], { now }), /not its file name/);
   fs.writeFileSync(path.join(dir, 'wa-CCC.json'), JSON.stringify({ id: 'CCC', from: 'alex', text: '[audio ogg 4s]', receivedAt: now }));
   assert.throws(() => M.mintOrder([path.join(dir, 'wa-CCC.json')], { now }), /no text or transcript/);
-  assert.throws(() => M.mintOrder([real('DDD', 'Zell, Menachem, Stavnice, 2.50', now - 7 * 3600_000)], { now }), /older/);   // receivedAt is the time
+  assert.throws(() => M.mintOrder([real('DDD', 'Zell, Menachem, Stavnice, 2.50', now - 27 * 3600_000)], { now }), /older/);   // receivedAt is the time
+  assert.equal(M.mintOrder([real('EEE', 'Zelle Menachem Stavnitser $5', now - 25 * 3600_000)], { now }).amount, '5');   // given before Shabbos, paid after
 
   // negatives: unclear → refused (ask him)
   const no = (files, re, o = {}) => assert.throws(() => M.mintOrder(files, { now, ...o }), re);
@@ -100,7 +101,7 @@ test('a voice order over two notes ("Zell, Menachem, Stavnice, 2.50" + "Two doll
   no([rec('wa-n12', { transcript: 'Menachem Stavnitser 2.50' })], /start with "Zelle"/);
   no([rec('wa-n13', { transcript: 'Zelle Menachem Stavnitser', ts: now - 30 * 60_000 }), rec('wa-n14', { transcript: '2.50' })], /min apart/);
   no([rec('wa-n15', { from: 'menachem', transcript: 'Zelle Menachem Stavnitser 2.50' })], /not from alex/);
-  no([rec('wa-n16', { transcript: 'Zelle Menachem Stavnitser 2.50', ts: now - 7 * 3600_000 })], /older/);
+  no([rec('wa-n16', { transcript: 'Zelle Menachem Stavnitser 2.50', ts: now - 27 * 3600_000 })], /older/);
 });
 test('amountsIn reads digits and spoken amounts', async () => {
   const { amountsIn } = await import('../server/money-approve.js');

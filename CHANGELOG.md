@@ -11,6 +11,10 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-19 — money-approve.js: orders stay good 26 h, not 6 (HO-261219-122517-2ihm)
+- **What:** `ORDER_MAX_AGE_H` 6 → 26, typed and spoken orders alike.
+- **Why:** a voice order given before Shabbos is normally paid after it; the used-order ledger already stops reuse.
+
 ## 2026-12-19 — money-approve.js --order reads the alex-boss inbox records as they are; big payee lists (HO-261219-122209-8r55)
 - **What:** a record's words are what follows `[voice note transcript]` in `text` (else `text` minus leading `[audio …]`-style tags); `receivedAt` (ms) is its time; its `id` must be its file name (`wa-<id>.json`). Payee resolution for a full contacts list: the same name listed twice (Google + BofA) is one payee; a name that is part of a fuller name he said loses to it ("Menachem" vs "Menachem Stavnitser"); a fuller listed name he did NOT say is a rival ("Menachem Cohen" when he said only "Menachem" → refused); every name word he said must be in the payee's name. List-to-list name comparisons are exact (fuzzy only against the transcript).
 - **Why:** the Mac's real records are `{id, from, text:"[audio …]\n[voice note transcript] …", receivedAt}`; payees.json will be his full Google Contacts (a few hundred, near-duplicates) plus the BofA names.
