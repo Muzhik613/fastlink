@@ -60,8 +60,10 @@ test('a voice order over two notes ("Zell, Menachem, Stavnice, 2.50" + "Two doll
   const payees = (list) => { const f = path.join(dir, `payees-${Math.random().toString(36).slice(2)}.json`); fs.writeFileSync(f, JSON.stringify(list)); return f; };
   const book = payees([{ name: 'Menachem Stavnitser', phone: '312-780-9231' }, { name: 'Menachem Kaplan' }, { name: 'Alex Kolbasov' }, { name: 'Lyuda' }]);
   fs.copyFileSync(book, M.contactsFile());        // the default list
-  const a = rec('wa-3A35B5661C92337E73EB', { type: 'voice', transcript: 'Zell, Menachem, Stavnice, 2.50', ts: now - 120_000 });
-  const b = rec('wa-3A7D7E9D318C4D04E3BD', { type: 'voice', transcript: 'Two dollars and fifty cents.', ts: now - 100_000 });
+  // shaped exactly like the alex-boss inbox records on his Mac (~/.local/state/alex-boss/inbox/wa-<id>.json)
+  const real = (id, words, at) => { const f = path.join(dir, `wa-${id}.json`); fs.writeFileSync(f, JSON.stringify({ id, from: 'alex', text: `[audio ogg 4s]\n[voice note transcript] ${words}`, t: {}, receivedAt: at, deliveredAt: at + 900, handledAt: at + 5000 })); return f; };
+  const a = real('3A35B5661C92337E73EB', 'Zell, Menachem, Stavnice, 2.50', now - 120_000);
+  const b = real('3A7D7E9D318C4D04E3BD', 'Two dollars and fifty cents.', now - 100_000);
   const r = M.mintOrder([a, b], { now, payee: 'Menachem Stavnitser', amount: '2.50' });
   const c = M.check(r.token, now);
   assert.deepEqual([c.payee, c.amount, c.card, c.site, c.signedByThisMachine], ['Menachem Stavnitser', 2.5, 'wa-3A35B5661C92337E73EB', 'bankofamerica.com', true]);
@@ -76,6 +78,13 @@ test('a voice order over two notes ("Zell, Menachem, Stavnice, 2.50" + "Two doll
   assert.throws(() => M.mintOrder([x], { now, payee: 'Menachem Kaplan' }), /not what the order says/);
   assert.throws(() => M.mintOrder([x], { now, amount: '25' }), /not what the order says/);
   assert.equal(M.check(M.mintOrder([x], { now, amount: '$2.50' }).token, now).amount, 2.5);   // one note is enough when it is clear
+
+  // the record's own id must be its file name; an audio line with no transcript is no order
+  fs.writeFileSync(path.join(dir, 'wa-AAA.json'), JSON.stringify({ id: 'BBB', from: 'alex', text: 'Zelle Menachem Stavnitser $3', receivedAt: now }));
+  assert.throws(() => M.mintOrder([path.join(dir, 'wa-AAA.json')], { now }), /not its file name/);
+  fs.writeFileSync(path.join(dir, 'wa-CCC.json'), JSON.stringify({ id: 'CCC', from: 'alex', text: '[audio ogg 4s]', receivedAt: now }));
+  assert.throws(() => M.mintOrder([path.join(dir, 'wa-CCC.json')], { now }), /no text or transcript/);
+  assert.throws(() => M.mintOrder([real('DDD', 'Zell, Menachem, Stavnice, 2.50', now - 7 * 3600_000)], { now }), /older/);   // receivedAt is the time
 
   // negatives: unclear → refused (ask him)
   const no = (files, re, o = {}) => assert.throws(() => M.mintOrder(files, { now, ...o }), re);
@@ -104,4 +113,25 @@ test('amountsIn reads digits and spoken amounts', async () => {
   assert.deepEqual(amountsIn('two dollars fifty'), [250]);
   assert.ok(amountsIn('two fifty').every(Number.isNaN));
   assert.deepEqual(amountsIn('Zelle a friend'), []);
+});
+
+test('a few hundred contacts with near-duplicate names: exactly one payee or a refusal', async () => {
+  const { readSpoken } = await import('../server/money-approve.js');
+  const first = ['Moshe', 'Yosef', 'David', 'Chaim', 'Shmuel', 'Avraham', 'Yaakov', 'Menachem', 'Mendel', 'Mendy', 'Sarah', 'Rivka', 'Leah', 'Rachel', 'Alex', 'Anna', 'Lyuda', 'Boris'];
+  const last = ['Cohen', 'Levi', 'Goldberg', 'Friedman', 'Stavitsky', 'Stein', 'Schwartz', 'Kaplan', 'Katz', 'Rosen', 'Turetsky', 'Kolbasov', 'Feldman', 'Weiss', 'Stavsky', 'Novak', 'Shapiro'];
+  const book = first.flatMap((f) => last.map((l) => ({ name: `${f} ${l}`, phone: '773-555-0100' })));   // 306 contacts
+  book.push({ name: 'Menachem Stavnitser', phone: '312-780-9231' }, { name: 'MENACHEM STAVNITSER' }, { name: 'Menachem' }, { name: 'Mendel Stavnitser' });
+  assert.ok(book.length > 300);
+  const today = ['Zell, Menachem, Stavnice, 2.50', 'Two dollars and fifty cents.'];
+  // the same person twice (Google + bank) is one payee; a bare "Menachem" contact loses to the fuller name he said
+  assert.deepEqual(readSpoken(today, book), { payee: 'Menachem Stavnitser', amount: '2.50' });
+  // a real near-duplicate of the full name: ambiguous → refused
+  assert.throws(() => readSpoken(today, [...book, { name: 'Menachem Stavnitzer' }]), /matches 2 known payees/);
+  // a first name alone is ambiguous among the many Menachems → refused
+  assert.throws(() => readSpoken(['Zelle Menachem 2.50'], book), /no known payee|matches \d+ known payees/);
+  assert.deepEqual(readSpoken(['Zelle Boris Kolbasov $40'], book), { payee: 'Boris Kolbasov', amount: '40' });
+  // a fuller listed name he did not say is a rival; words he said that are not the payee's name make it unclear
+  assert.throws(() => readSpoken(today, [...book, { name: 'Menachem Stavnitser Jr' }]), /matches 2 known payees/);
+  assert.throws(() => readSpoken(today, [{ name: 'Menachem' }, { name: 'Boris Kolbasov' }]), /not Menachem's name \(stavnice\)/);
+  assert.throws(() => readSpoken(['Zelle Boris Kolbasov now $40'], book), /not Boris Kolbasov's name \(now\)/);
 });

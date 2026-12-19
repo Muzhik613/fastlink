@@ -86,13 +86,21 @@ function readRecord(file, now) {
   if (rec.from !== 'alex') throw new Error(`the order record is not from alex (from: ${JSON.stringify(rec.from ?? null)})`);
   // a voice note's words: its transcript; a typed message's: its text
   const text = [rec.transcript, rec.text, rec.body, rec.message].find((x) => typeof x === 'string' && x.trim());
-  if (text == null) throw new Error(`the order record ${path.basename(file)} has no text or transcript`);
+  if (text == null || !wordsOf(text)) throw new Error(`the order record ${path.basename(file)} has no text or transcript`);
   const t = [rec.ts, rec.time, rec.timestamp, rec.date, rec.receivedAt].map((x) => (typeof x === 'number' ? (x < 1e12 ? x * 1000 : x) : Date.parse(x))).find((x) => Number.isFinite(x));
   const at = Number.isFinite(t) ? t : fs.statSync(file).mtimeMs;
   if (now - at > ORDER_MAX_AGE_H * 3600_000) throw new Error(`the order is older than ${ORDER_MAX_AGE_H} h`);
   const id = path.basename(file).replace(/\.json$/i, '');
+  if (rec.id != null && String(rec.id) !== id && `wa-${rec.id}` !== id) throw new Error(`the order record's id ${JSON.stringify(rec.id)} is not its file name ${id}`);
   if (!/^[\w-]{1,80}$/.test(id)) throw new Error('the order record\'s file name is not a usable id');
-  return { id, at, text: text.replace(/^\s*[[(][^\])]{0,40}[\])]\s*/, '') };   // drops a "[voice note]" style tag
+  return { id, at, text: wordsOf(text) };
+}
+// the words alex said or typed: a voice note's record (alex-boss inbox) is "[audio …]\n[voice note transcript] <words>"
+const TRANSCRIPT = '[voice note transcript]';
+export function wordsOf(text) {
+  const i = text.toLowerCase().lastIndexOf(TRANSCRIPT);
+  if (i >= 0) return text.slice(i + TRANSCRIPT.length).trim();
+  return text.replace(/^(\s*\[[^\]\n]{0,80}\][^\S\n]*\n?)+/, '').trim();   // leading "[audio …]"-style tags
 }
 
 // ── reading a spoken order (voice transcripts garble words: "Zell, Menachem, Stavnice, 2.50") ──
@@ -159,6 +167,7 @@ export function similar(a, b) {
   return jaro + p * 0.1 * (1 - jaro);
 }
 const NAME_MIN = 0.85;
+const NOT_NAMES = /^(dollars?|bucks?|cents?|and|to|for|the|please|send|pay)$/;
 const ZELLE = /^(zelle?|zel|zele|zella|zellie|zelly|zealand|zayle)$/;
 const UNSURE = /^(not|don't|dont|do|never|no|cancel|stop|wait|later|maybe|if|should|shall|tomorrow|didn't|did|why|whether|or|again|already|undo)$/;
 function readContacts(file) {
@@ -177,9 +186,21 @@ export function readSpoken(texts, contactsFrom) {
   const unsure = all.find((w) => UNSURE.test(w));
   if (unsure || texts.some((t) => t.includes('?'))) throw new Error(`the message is not a plain order ("${unsure || '?'}")`);
   const contacts = Array.isArray(contactsFrom) ? contactsFrom : readContacts(contactsFrom);
-  const said = texts.flatMap((t) => nameWords(t)).filter((w) => !ZELLE.test(w));
-  const hits = contacts.filter((c) => { const nw = nameWords(c.name); return nw.length && nw.every((n) => said.some((w) => similar(w, n) >= NAME_MIN)); });
+  const said = texts.flatMap((t) => nameWords(t)).filter((w) => !ZELLE.test(w) && !isNumWord(w) && !NOT_NAMES.test(w));
+  const has = (big, small) => small.every((n) => big.some((w) => similar(w, n) >= NAME_MIN));   // every word of small was said in big
+  const within = (big, small) => small.every((n) => big.includes(n));    // names in the list are spelled: compare exactly
+  const book = contacts.map((c) => ({ c, nw: nameWords(c.name) })).filter((x) => x.nw.length);
+  // one person listed twice (Google Contacts + the bank's recipients) is one payee: the first listed
+  const people = book.filter((x, i) => book.findIndex((o) => o.nw.join(' ') === x.nw.join(' ')) === i);
+  const full = people.filter((x) => has(said, x.nw));                       // every word of the name was said
+  // a name that is part of a fuller name he also said ("Menachem" vs "Menachem Stavnitser") is not who he meant
+  const named = full.filter((x) => !full.some((o) => o !== x && o.nw.length > x.nw.length && within(o.nw, x.nw)));
+  // …but a fuller name he did NOT say ("Menachem Cohen" when he said only "Menachem") makes it unclear
+  const rivals = named.length === 1 ? people.filter((o) => o !== named[0] && !full.includes(o) && within(o.nw, named[0].nw)) : [];
+  const hits = [...named, ...rivals].map((x) => x.c);
   if (hits.length !== 1) throw new Error(hits.length ? `the payee matches ${hits.length} known payees (${hits.map((c) => c.name).join(', ')})` : 'the payee matches no known payee');
+  const extra = said.filter((w) => !named[0].nw.some((n) => similar(w, n) >= NAME_MIN));
+  if (extra.length) throw new Error(`the order says words that are not ${named[0].c.name.trim()}'s name (${extra.join(', ')})`);
   const amts = texts.flatMap((t) => amountsIn(t));
   if (!amts.length) throw new Error('the order states no amount');
   if (amts.some((a) => !Number.isFinite(a) || a <= 0)) throw new Error('an amount in the order is unclear');
