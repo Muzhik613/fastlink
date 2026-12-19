@@ -42,8 +42,66 @@ test('a direct order from alex mints one token for that payee and amount; anythi
   assert.throws(() => M.mintOrder(good, { now }), /already approved once/);
   assert.equal(M.check(M.mintOrder(rec('wa-2', { from: 'alex', text: 'zelle Dr. Alex Kolbasov $1,250.50', ts: now }), { now }).token, now).amount, 1250.5);
   assert.throws(() => M.mintOrder(rec('wa-3', { from: 'someone', text: 'Zelle kolbasov $6', ts: now }), { now }), /not from alex/);
-  assert.throws(() => M.mintOrder(rec('wa-4', { from: 'alex', text: 'please zelle kolbasov $6 and more', ts: now }), { now }), /not "Zelle/);
-  assert.throws(() => M.mintOrder(rec('wa-5', { from: 'alex', text: 'Zelle kolbasov 6', ts: now }), { now }), /not "Zelle/);
+  assert.throws(() => M.mintOrder(rec('wa-4', { from: 'alex', text: 'please zelle kolbasov $6 and more', ts: now }), { now }), /start with "Zelle"/);
+  assert.throws(() => M.mintOrder(rec('wa-5', { from: 'alex', text: 'Zelle kolbasov 6', ts: now }), { now }), /payee list/);
   assert.throws(() => M.mintOrder(rec('wa-6', { from: 'alex', text: 'Zelle kolbasov $6', ts: now - 7 * 3600_000 }), { now }), /older/);
   assert.throws(() => M.mintOrder(rec('wa-7', { from: 'alex', text: 'Zelle me $6', ts: now }), { now }), /too short/);
+});
+
+// spoken orders (HO-261219-121704 / -121728-8bxx): Alex's voice notes, garbled by the transcript, resolve to one payee
+test('a voice order over two notes ("Zell, Menachem, Stavnice, 2.50" + "Two dollars and fifty cents.") mints that payment once', async () => {
+  const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mv-'));
+  process.env.FASTLINK_MONEY_KEY_FILE = path.join(dir, 'money-key');
+  const M = await import('../server/money-approve.js');
+  M.initKey();
+  const now = Date.now();
+  const rec = (name, o) => { const f = path.join(dir, name + '.json'); fs.writeFileSync(f, JSON.stringify({ from: 'alex', ts: now - 60_000, ...o })); return f; };
+  const payees = (list) => { const f = path.join(dir, `payees-${Math.random().toString(36).slice(2)}.json`); fs.writeFileSync(f, JSON.stringify(list)); return f; };
+  const book = payees([{ name: 'Menachem Stavnitser', phone: '312-780-9231' }, { name: 'Menachem Kaplan' }, { name: 'Alex Kolbasov' }, { name: 'Lyuda' }]);
+  fs.copyFileSync(book, M.contactsFile());        // the default list
+  const a = rec('wa-3A35B5661C92337E73EB', { type: 'voice', transcript: 'Zell, Menachem, Stavnice, 2.50', ts: now - 120_000 });
+  const b = rec('wa-3A7D7E9D318C4D04E3BD', { type: 'voice', transcript: 'Two dollars and fifty cents.', ts: now - 100_000 });
+  const r = M.mintOrder([a, b], { now, payee: 'Menachem Stavnitser', amount: '2.50' });
+  const c = M.check(r.token, now);
+  assert.deepEqual([c.payee, c.amount, c.card, c.site, c.signedByThisMachine], ['Menachem Stavnitser', 2.5, 'wa-3A35B5661C92337E73EB', 'bankofamerica.com', true]);
+  assert.deepEqual(r.ids, ['wa-3A35B5661C92337E73EB', 'wa-3A7D7E9D318C4D04E3BD']);
+  assert.equal(M.mintOrder([b, a], { now }).reused, true);
+  fs.unlinkSync(r.file);
+  assert.throws(() => M.mintOrder([a, b], { now }), /already approved once/);
+  assert.throws(() => M.mintOrder([b, rec('wa-n1', { transcript: 'Zelle Menachem Stavnitser two fifty' })], { now }), /wa-3A7D7E9D318C4D04E3BD was already approved/);   // no message reused in another order
+
+  // the reader's own reading must agree with the records
+  const x = rec('wa-x1', { transcript: 'Zell, Menachem, Stavnice, 2.50' });
+  assert.throws(() => M.mintOrder([x], { now, payee: 'Menachem Kaplan' }), /not what the order says/);
+  assert.throws(() => M.mintOrder([x], { now, amount: '25' }), /not what the order says/);
+  assert.equal(M.check(M.mintOrder([x], { now, amount: '$2.50' }).token, now).amount, 2.5);   // one note is enough when it is clear
+
+  // negatives: unclear → refused (ask him)
+  const no = (files, re, o = {}) => assert.throws(() => M.mintOrder(files, { now, ...o }), re);
+  no([rec('wa-n2', { transcript: 'Zell, Menachem, Stavnice, 2.50' })], /matches 2 known payees/, { contacts: payees([{ name: 'Menachem Stavnitser' }, { name: 'Menachem Stavnitzer' }]) });
+  no([rec('wa-n3', { transcript: 'Zell, Menachem, Stavnice, 2.50', ts: now - 90_000 }), rec('wa-n4', { transcript: 'Twenty five dollars.' })], /disagree/);
+  no([rec('wa-n5', { transcript: 'Zell, Menachem, Stavnice' })], /no amount/);
+  no([rec('wa-n6', { transcript: 'Zell, Menachem, 2.50' })], /no known payee/);                   // first name only: every word of a payee's name must be said
+  no([rec('wa-n7', { transcript: 'Zelle Moshe Goldberg 2.50' })], /no known payee/);
+  no([rec('wa-n8', { transcript: 'Zelle Menachem Stavnitser two fifty' })], /unclear/);            // bare spoken number
+  no([rec('wa-n9', { transcript: "Don't Zelle Menachem Stavnitser 2.50" })], /start with "Zelle"|not a plain order/);
+  no([rec('wa-n10', { transcript: 'Zelle Menachem Stavnitser 2.50, or maybe 3' })], /not a plain order/);
+  no([rec('wa-n11', { transcript: 'Should I zelle Menachem Stavnitser 2.50?' })], /start with "Zelle"|not a plain order/);
+  no([rec('wa-n12', { transcript: 'Menachem Stavnitser 2.50' })], /start with "Zelle"/);
+  no([rec('wa-n13', { transcript: 'Zelle Menachem Stavnitser', ts: now - 30 * 60_000 }), rec('wa-n14', { transcript: '2.50' })], /min apart/);
+  no([rec('wa-n15', { from: 'menachem', transcript: 'Zelle Menachem Stavnitser 2.50' })], /not from alex/);
+  no([rec('wa-n16', { transcript: 'Zelle Menachem Stavnitser 2.50', ts: now - 7 * 3600_000 })], /older/);
+});
+test('amountsIn reads digits and spoken amounts', async () => {
+  const { amountsIn } = await import('../server/money-approve.js');
+  assert.deepEqual(amountsIn('Zell, Menachem, Stavnice, 2.50'), [250]);
+  assert.deepEqual(amountsIn('Two dollars and fifty cents.'), [250]);
+  assert.deepEqual(amountsIn('one hundred twenty five dollars'), [12500]);
+  assert.deepEqual(amountsIn('a thousand dollars'), [100000]);
+  assert.deepEqual(amountsIn('fifty cents'), [50]);
+  assert.deepEqual(amountsIn('$1,250.50'), [125050]);
+  assert.deepEqual(amountsIn('two dollars fifty'), [250]);
+  assert.ok(amountsIn('two fifty').every(Number.isNaN));
+  assert.deepEqual(amountsIn('Zelle a friend'), []);
 });
