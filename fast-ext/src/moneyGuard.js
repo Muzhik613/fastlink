@@ -9,8 +9,8 @@
 //   • scoped: only on `site` (the tab's host or a subdomain), only while the page shows `payee` and `amount`
 //     (or a flow-opening control like "Send a Wire/ACH"; cardMask.js moneyVerdict);
 //   • one use: the first money action on a page showing payee + amount COMMITS it; for COMMIT_GRACE_MS after that
-//     (a code / final confirm step) money actions on the site pass unless the page stages another amount, then it is
-//     spent for good (chrome.storage.local);
+//     (a code / final confirm step) money actions pass in THAT tab only, unless the page stages another amount; then it
+//     is spent for good (chrome.storage.local);
 //   • expiry: `exp` (ms since epoch).
 // Routes: fast_click (text, id, ref, selector, frame), fast_key_press (Enter / Space on the focused element) are judged
 // in page.js; fast_click_xy and a fast_type with a newline are probed here before the trusted input is sent;
@@ -63,10 +63,11 @@ export function useState(rec, now = Date.now()) {
   if (!rec || !rec.commitAt) return 'fresh';
   return now - rec.commitAt <= COMMIT_GRACE_MS ? 'committed' : 'spent';
 }
-export async function markCommitted(ap, now = Date.now()) {
+// tabId: the tab whose Pay click committed it; the grace's follow-up steps pass only in that tab (HO-261219-233613-va7x)
+export async function markCommitted(ap, { now = Date.now(), tabId = null } = {}) {
   const all = await usedAll();
   if (all[ap.nonce]?.commitAt) return;
-  all[ap.nonce] = { commitAt: now, card: ap.card, exp: ap.exp };
+  all[ap.nonce] = { commitAt: now, card: ap.card, exp: ap.exp, ...(tabId != null ? { tabId } : {}) };
   for (const [k, v] of Object.entries(all)) if (!v || (v.exp && v.exp < now - 86_400_000)) delete all[k];   // a day past expiry: forgotten
   try { await chrome.storage.local.set({ [USED_KEY]: all }); } catch {}
 }
@@ -75,14 +76,16 @@ const hostOf = (url) => { try { return new URL(url).hostname.toLowerCase(); } ca
 const onSite = (host, site) => !!host && (host === site || host.endsWith('.' + site));
 
 // What page.js gets as __money for this call's tab. → { approval|null, committed, why }
-export async function moneyStateFor(token, tabUrl, { keyHex, now = Date.now() } = {}) {
+export async function moneyStateFor(token, tabUrl, { keyHex, now = Date.now(), tabId = null } = {}) {
   const v = await verifyToken(token, keyHex, { now });
   if (!v.approval) return { approval: null, committed: false, why: v.why };
   const ap = v.approval;
   const host = hostOf(tabUrl);
   if (!onSite(host, ap.site)) return { approval: null, committed: false, why: `the money approval (card ${ap.card}) is for ${ap.site}, not ${host || 'this tab'}` };
-  const st = useState((await usedAll())[ap.nonce], now);
+  const rec = (await usedAll())[ap.nonce];
+  const st = useState(rec, now);
   if (st === 'spent') return { approval: null, committed: false, why: `the money approval for card ${ap.card} was already used` };
+  if (st === 'committed' && rec.tabId != null && rec.tabId !== tabId) return { approval: null, committed: false, why: `the money approval for card ${ap.card} was already used in another tab (its follow-up steps pass only in the tab where it was paid)` };
   return { approval: { card: ap.card, amount: ap.amount, payee: ap.payee, nonce: ap.nonce, exp: ap.exp }, committed: st === 'committed', why: null };
 }
 
@@ -97,10 +100,10 @@ export async function moneyCall(action, rawArgs, deps) {
   if (!needs) return pass;
   const tab = await deps.getTab(args.tabId);
   if (!tab?.id) return pass;   // the action itself reports the missing tab
-  const money = await moneyStateFor(moneyApproval, tab.url, { keyHex: deps.config.keyHex });
+  const money = await moneyStateFor(moneyApproval, tab.url, { keyHex: deps.config.keyHex, tabId: tab.id });
   const after = async (r) => {
     const note = r && typeof r === 'object' ? r.moneyGuard : null;
-    if (note && note.commit && money.approval) await markCommitted(money.approval);
+    if (note && note.commit && money.approval) await markCommitted(money.approval, { tabId: tab.id });
   };
 
   if (action === 'fast_evaluate') {
@@ -119,7 +122,7 @@ export async function moneyCall(action, rawArgs, deps) {
     const p = await deps.probe(tab.id, probeArgs);
     if (!p || p.error) return { error: `${action} refused by the money guard: the page could not be checked (${p?.error || 'no answer'}). Nothing was done.`, code: 'money_guard' };
     if (p.refused) return p.refused;
-    if (p.note) return { args, after: async (r) => { if (r && typeof r === 'object' && !r.error && p.note.commit && money.approval) await markCommitted(money.approval); } };
+    if (p.note) return { args, after: async (r) => { if (r && typeof r === 'object' && !r.error && p.note.commit && money.approval) await markCommitted(money.approval, { tabId: tab.id }); } };
     return pass;
   }
   // fast_click / fast_key_press: page.js judges the element it resolved
@@ -134,10 +137,10 @@ export async function moneySheet(action, rawArgs, deps) {
   const pass = { args, after: async () => {} };
   if (!deps.config || !['fast_click', 'fast_key_press', 'fast_type', 'fast_fill', 'fast_click_xy'].includes(action)) return pass;
   const tab = await deps.getTab(typeof args.tabId === 'number' ? args.tabId : undefined);
-  const money = await moneyStateFor(moneyApproval, tab?.url || '', { keyHex: deps.config.keyHex });
+  const money = await moneyStateFor(moneyApproval, tab?.url || '', { keyHex: deps.config.keyHex, tabId: tab?.id ?? null });
   if (!money.approval) {
     return { error: `${action} on the payment sheet refused by the money guard: ${money.why}. Nothing was done.`, code: 'money_guard',
       hint: 'STOP: report this to the owner and wait. A payment needs the owner\'s approval of that exact payment, given to the session when it starts.' };
   }
-  return { args, after: async (r) => { if (r && !r.error) await markCommitted(money.approval); } };
+  return { args, after: async (r) => { if (r && !r.error) await markCommitted(money.approval, { tabId: tab?.id ?? null }); } };
 }

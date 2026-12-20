@@ -11,6 +11,11 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-19 — extension 0.4.76 (operator): the grace after Pay holds only in the tab where Pay was clicked (HO-261219-233613-va7x)
+- **What:** `moneyGuard.js` `markCommitted(ap, {tabId})` stores the committing tab; `moneyStateFor(…, {tabId})` refuses a committed approval in any other tab ("already used in another tab"). With 0.4.75's rule (another staged amount refused) the 10-min grace passes only the paid payment's own follow-up steps: same token, site, tab and amount.
+- **Why:** security review of 0.4.75: within the grace, a same-amount payment to another payee would have passed.
+- **Verified:** fast-ext 140/140, fast-dxt 26/26, `e2e-money.mjs` 51/51 (new: same amount in another tab within the grace refused; the code step in the same tab 6 min after Pay still passes).
+
 ## 2026-12-19 — extension 0.4.75 (operator): the money guard's grace after Pay is 10 min, follow-up steps only (HO-261219-233028-zgv9)
 - **What:** `moneyGuard.js` `COMMIT_GRACE_MS` 2 → 10 min. `cardMask.js` `moneyVerdict`: while committed, a money action passes unless the page stages another amount (`paymentStaged` and not the approved amount) → refused "the approved payment … was already made". Same token, same site as before.
 - **Why:** BofA's steps after Pay (OK for someone new, Send Code, the SMS code + card, Submit) can take a claude -p run longer than 2 min; past the grace the payment died already spent.

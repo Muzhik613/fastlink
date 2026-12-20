@@ -55,6 +55,18 @@ test('a re-minted token of a committed card is refused by the browser; of an uns
   const third = mintCard(card);                                  // the ledger did not hear of it (no SPENT line)
   assert.match((await MG.moneyStateFor(third, 'https://secure.bankofamerica.com/', { keyHex: KEY })).why, /already used/);
 });
+// HO-261219-233613-va7x: the grace after Pay holds only in the tab whose click committed it
+test('committed in one tab: its follow-ups pass there, any other tab is refused', async () => {
+  const t = mintCard({ card: 'tab-1', amount: '9.86', payee: 'Birman', site: 'bankofamerica.com', minutes: 30 });
+  const u = 'https://secure.bankofamerica.com/';
+  const s0 = await MG.moneyStateFor(t, u, { keyHex: KEY, tabId: 11 });
+  assert.equal(s0.committed, false);
+  await MG.markCommitted(s0.approval, { tabId: 11 });
+  assert.equal((await MG.moneyStateFor(t, u, { keyHex: KEY, tabId: 11 })).committed, true);
+  const other = await MG.moneyStateFor(t, u, { keyHex: KEY, tabId: 12 });
+  assert.equal(other.approval, null); assert.match(other.why, /another tab/);
+  assert.match((await MG.moneyStateFor(t, u, { keyHex: KEY })).why, /another tab/);
+});
 test('the mint refuses a bad request', () => {
   assert.throws(() => tok({ amount: '-5' }), /amount/);
   assert.throws(() => tok({ amount: '12.345' }), /amount/);

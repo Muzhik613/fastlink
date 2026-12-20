@@ -277,6 +277,12 @@ try {
   const code = await act('fast_click', { text: 'Confirm', noSnapshot: true });
   await sleep(600);
   check('replay Shuli card: 6 min after Pay, the code step of the same payment passes', !errOf(code) && zsent === before + 3, `zsent=${zsent} ` + JSON.stringify(code).slice(0, 300));
+  // the same amount in ANOTHER tab within the grace: refused (the grace holds only in the tab where Pay was clicked)
+  const tab2 = (await call(null, 'fast_tab', { url: `${ZB}/zelle/review-enrolled?to=773-555-0100&n=BOB%20SMITH&a=9.86`, noSnapshot: true })).result?.tabId;
+  await sleep(600);
+  const elsewhere = await call(null, 'fast_click', withMoneyApproval({ tabId: tab2, text: 'Pay' }, TOKEN));
+  check('replay Shuli card: within the grace, the same amount in another tab is refused', refused(elsewhere) && /another tab/.test(JSON.stringify(elsewhere)) && zsent === before + 3, `zsent=${zsent} ` + JSON.stringify(elsewhere).slice(0, 300));
+  await call(null, 'fast_close', { tabId: tab2 });
   await enrolled('847-626-5646', 'ILYA BIRMAN', '98.60');
   const other = await act('fast_click', { text: 'Pay' });
   check('replay Shuli card: within the grace, a Review staging another amount is refused', refused(other) && /already made/.test(JSON.stringify(other)), JSON.stringify(other).slice(0, 300));
