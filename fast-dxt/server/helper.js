@@ -15,6 +15,8 @@ import { dirname, basename, isAbsolute, join } from 'node:path';
 import { createRelayClient } from './relayClient.js';
 import { PAIR_URL } from './agentFile.js';
 import { withUploadPaths, uploadArgs } from './upload.js';
+import { recordSpent } from './money-approve.js';
+import { log } from './log.js';
 
 export const HELPER_VERSION = '2.0.6';
 // the relay's notification that ends this session (fastlink-relay src/mcp.js)
@@ -45,6 +47,18 @@ export function withMoneyApproval(args, token) {
   set(args);
   if (Array.isArray(args.actions)) { args.actions = args.actions.map((st) => (st && typeof st === 'object' ? { ...st } : st)); steps(args.actions); }
   return args;
+}
+
+// Did the money guard commit this session's approved payment in this result (page.js `moneyGuard: {commit: true}`,
+// also inside fast_batch step results)? Then the order is spent for good (money-approve.js ledger, HO-261219-224252).
+export function moneyCommitted(body, depth = 0) {
+  if (!body || typeof body !== 'object' || depth > 6) return false;
+  if (body.moneyGuard && typeof body.moneyGuard === 'object' && body.moneyGuard.commit === true) return true;
+  return Object.values(body).some((v) => v && typeof v === 'object' && moneyCommitted(v, depth + 1));
+}
+export function noteMoneySpent(body, token, record = recordSpent) {
+  if (!token || !moneyCommitted(body)) return null;
+  try { return record(token); } catch (e) { return `error: ${e.message}`; }
 }
 
 const NO_TAB = new Set(['fast_status', 'fast_list', 'fast_tab', 'fast_feedback', 'fast_handoff_wait', 'fast_handoff_cancel', 'fast_update', 'fast_watch_read', 'fast_watch_stop', ...NATIVE_TAB_ARG]);
@@ -250,6 +264,8 @@ export function createHelper({ loadAgent, pairCommand, lastBrowserStore = { get:
 
     const body = resultJson(result);
     const failed = result?.isError || (body && typeof body === 'object' && 'error' in body);
+    const spent = noteMoneySpent(body, process.env.FASTLINK_MONEY_APPROVAL);
+    if (spent) log(`money: payment committed, order ${spent} recorded spent`);
     // The browser that actually served the call (relay _meta) becomes this
     // session's — and this machine's — last-used browser.
     const served = result?._meta?.['fastlink/browser'] || null;

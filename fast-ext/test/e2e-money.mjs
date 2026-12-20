@@ -23,8 +23,8 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
 
 const KEYF = process.argv[4];
 process.env.FASTLINK_MONEY_KEY_FILE = KEYF;
-const { mint } = await import('../../fast-dxt/server/money-approve.js');
-const { withMoneyApproval } = await import('../../fast-dxt/server/helper.js');
+const { mint, mintCard } = await import('../../fast-dxt/server/money-approve.js');
+const { withMoneyApproval, noteMoneySpent } = await import('../../fast-dxt/server/helper.js');
 const { runBatch } = await import('../../fastlink-relay/src/batch.js');
 
 const FORM = (p, a, btn = 'Send') => `<h1>Wire transfer review</h1><p>Recipient: ${p}</p>
@@ -56,6 +56,9 @@ const ZPAGE = (u) => {
   if (q.pathname === '/zelle/amount') return page(`<h1>Send to ${p}</h1><form action="/zelle/review"><input type=hidden name=p value="${p}"><label for=za>Amount</label><input id=za name=a> <button type=submit>Continue</button></form>`);
   if (q.pathname === '/zelle/review') return page(`<h1>Review</h1><p>Send $${a} to ${p}</p><p>From: Checking ...1234</p><form action="/zelle/sent"><button type=submit>Send</button></form>`);
   if (q.pathname === '/zelle/review-code') return page(`<h1>Confirm</h1><p>Send $${a} to ${p}</p><form action="/zelle/sent"><label for=c2>Enter code</label><input id=c2 autocomplete=one-time-code><button type=submit>Confirm</button></form>`);
+  // BofA's real Review (12/19): the phone payee, the name the bank has enrolled for it, the amount, a submit "Pay"
+  if (q.pathname === '/zelle/review-enrolled') return page(`<h1>Review payment details</h1><p>To: ${q.searchParams.get('to')}</p><p>Enrolled as ${q.searchParams.get('n')}</p>
+<p>Amount $${a}</p><p>From: Adv Plus Banking - 5720</p><form action="/zelle/sent"><button type=submit>Pay</button></form>`);
   if (q.pathname === '/zelle/sent') { zsent++; return page('<h1>Sent</h1>'); }
   return null;
 };
@@ -237,6 +240,42 @@ try {
   const zsend = await act('fast_click', { text: 'Send', noSnapshot: true });
   await sleep(600);
   check('zelle, approved: Send on the Review page showing Chaya Gross $175.00 goes through', !errOf(zsend) && zsent === 1, `zsent=${zsent} ` + JSON.stringify(zsend).slice(0, 300));
+
+  // ── replay of 12/19's two payments (HO-261219-224401-jdts), as inbox-agent mints them (money_token.mint --card):
+  // the payee is the phone contact's surname (core.zelle_payee); BofA has the numbers enrolled under other first names
+  const enrolled = (to, n, a) => znav(`/zelle/review-enrolled?to=${encodeURIComponent(to)}&n=${encodeURIComponent(n)}&a=${a}`);
+  const before = zsent;
+  TOKEN = mintCard({ card: 'replay-menachem-full', amount: '2.50', payee: 'Menachem Stavnitser', site: 'bankofamerica.com', minutes: 30 });
+  await enrolled('312-780-9231', 'ARTHUR STAVNITSER', '2.50');
+  check('replay Menachem: a token for the FULL name ("Menachem Stavnitser") is refused on "Enrolled as ARTHUR STAVNITSER" (the seam)', refused(await act('fast_click', { text: 'Pay' })));
+  TOKEN = mintCard({ card: 'replay-menachem', amount: '2.50', payee: 'Stavnitser', site: 'bankofamerica.com', minutes: 30 });
+  await enrolled('312-780-9231', 'ARTHUR STAVNITSER', '25.00');
+  check('replay Menachem: surname token, Review for $25.00 refused', refused(await act('fast_click', { text: 'Pay' })));
+  await enrolled('312-780-9231', 'ARTHUR STAVNITSER', '2.50');
+  const mpay = await act('fast_click', { text: 'Pay', noSnapshot: true });
+  await sleep(600);
+  check('replay Menachem: surname token ("Stavnitser"), Review "ARTHUR STAVNITSER" $2.50: Pay passes', !errOf(mpay) && zsent === before + 1, `zsent=${zsent} ` + JSON.stringify(mpay).slice(0, 300));
+  let spentCard = null;
+  spentCard = noteMoneySpent(mpay.result ?? mpay, TOKEN);
+  check('replay Menachem: the Pay result carries the guard\'s commit and the helper records the card spent', spentCard === 'replay-menachem', JSON.stringify({ spentCard, mg: (mpay.result ?? mpay).moneyGuard }));
+  let re = null; try { mintCard({ card: 'replay-menachem', amount: '2.50', payee: 'Stavnitser', site: 'bankofamerica.com', minutes: 30 }); } catch (e) { re = e.message; }
+  check('replay Menachem: after the payment the card does not mint again', /already paid/.test(re || ''), re);
+  TOKEN = mintCard({ card: 'replay-birman-unspent', amount: '9.86', payee: 'Birman', site: 'bankofamerica.com', minutes: 30 });
+  await enrolled('847-626-5646', 'ILYA BIRMAN', '98.60');
+  check('replay Shuli card: Review for ILYA BIRMAN $98.60 refused', refused(await act('fast_click', { text: 'Pay' })));
+  TOKEN = mintCard({ card: '8e59b2b3ec-replay', amount: '9.86', payee: 'Birman', site: 'bankofamerica.com', minutes: 30 });
+  const first = TOKEN;
+  await enrolled('847-626-5646', 'ILYA BIRMAN', '9.86');
+  const bpay = await act('fast_click', { text: 'Pay', noSnapshot: true });
+  await sleep(600);
+  check('replay Shuli card 8e59b2b3ec: surname token ("Birman"), Review "ILYA BIRMAN" $9.86: Pay passes', !errOf(bpay) && zsent === before + 2, `zsent=${zsent} ` + JSON.stringify(bpay).slice(0, 300));
+  // the ledger never hears of it (no SPENT line): a re-minted token carries the same nonce and the browser refuses it
+  await send('Runtime.evaluate', { expression: "chrome.storage.local.get('fastlink.moneyApprovals').then(o=>{const a=o['fastlink.moneyApprovals']||{};for(const k in a)a[k].commitAt-=3*60*1000;return chrome.storage.local.set({'fastlink.moneyApprovals':a})})", awaitPromise: true }, swS);
+  TOKEN = mintCard({ card: '8e59b2b3ec-replay', amount: '9.86', payee: 'Birman', site: 'bankofamerica.com', minutes: 30 });
+  await enrolled('847-626-5646', 'ILYA BIRMAN', '9.86');
+  const twice = await act('fast_click', { text: 'Pay' });
+  check('replay Shuli card: a re-minted token after the payment is refused by the browser (double spend)', TOKEN !== first && refused(twice) && /already used/.test(JSON.stringify(twice)), JSON.stringify(twice).slice(0, 300));
+  check('replay: exactly two payments went through', zsent === before + 2, 'zsent=' + zsent);
 } catch (e) {
   check('rig', false, e.stack || e);
 } finally {
