@@ -60,15 +60,25 @@
   const SECRET_AUTOCOMPLETE = new Set(['current-password', 'new-password', 'one-time-code']);
   // name / id / data attributes, lower-cased with everything but letters and digits removed
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  // Long tokens may sit anywhere in the name (encryptedSecurityCode, x_card_code).
   const NAME_TOKENS = [
     'cardnumber', 'cardnum', 'ccnumber', 'ccnum', 'creditcardnumber', 'creditcard', 'cardno',
-    'cvc', 'cvv', 'cvn', 'csc', 'securitycode', 'cardcode', 'cardverification', 'verificationcode',
+    'securitycode', 'cardcode', 'cardverification',
     'cardexp', 'ccexp', 'expmonth', 'expyear', 'expirymonth', 'expiryyear', 'expirationmonth',
     'expirationyear', 'expirationdate', 'expirydate', 'cardexpiry', 'cardexpiration',
   ];
+  // The 3-letter codes only as a WORD of the name (card_cvv, cardCvc, CVV2, ccCSC, creditcardcvv), never inside
+  // another word: Sectigo's domain-validation field "dcvCode" read as a CVC, so its "Next >" counted as a pay
+  // control (HO-261220-073542-c6e7). Plain "verificationCode" is a sign-in / email code, not a card's.
+  const SHORT_WORD_RE = /^(?:cc|card|credit|creditcard)?(?:cvc|cvv|cvn|csc)\d*$/;
+  const nameWords = (s) => String(s || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   // body keys end with a token (payment_method_data[card][number] → …cardnumber)
-  const KEY_TOKENS = [...NAME_TOKENS.filter((t) => t !== 'creditcard'), 'cvc2', 'cvv2', 'pan'];
-  const nameSaysCard = (s) => { const n = norm(s); return !!n && NAME_TOKENS.some((t) => n.includes(t)); };
+  const KEY_TOKENS = [...NAME_TOKENS.filter((t) => t !== 'creditcard'), 'cvc', 'cvv', 'cvn', 'csc', 'verificationcode', 'cvc2', 'cvv2', 'pan'];
+  const nameSaysCard = (s) => {
+    const n = norm(s);
+    return !!n && (NAME_TOKENS.some((t) => n.includes(t)) || nameWords(s).some((w) => SHORT_WORD_RE.test(w)));
+  };
   const keySaysCard = (s) => { const n = norm(s); return !!n && KEY_TOKENS.some((t) => n.endsWith(t)); };
   // what a person reads: aria-label, placeholder
   const LABEL_RE = /\b(card\s*number|credit\s*card|debit\s*card|cvc2?|cvv2?|cvn|csc|security\s*code|card\s*code|card\s*verification|expir\w*\s*\(?\s*mm|mm\s*\/\s*yy)/i;

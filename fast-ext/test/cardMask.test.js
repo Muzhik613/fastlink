@@ -100,3 +100,50 @@ test('a password shown as text, a new password and a one-time code are secrets t
   assert.equal(CM.fieldKind(el('input', { autocomplete: 'username' })), null);
   assert.equal(CM.maskValue(el('input', { autocomplete: 'one-time-code' }), ''), '', 'an empty field stays empty');
 });
+
+// HO-261220-073542-c6e7: Sectigo's domain-validation page (secure.trust-provider.com/products/EnterDCVCode, as read
+// on mac-2): one text field name="dcvCode", an <input type=submit value="Next >">, text "The validation code for
+// Order #… has been sent to you…". "dcvcode" holds "cvc", so the field read as a card field and Next as a pay control.
+function dcvPage({ fieldName = 'dcvCode', fieldValue = 'abc123XYZ', host = 'secure.trust-provider.com', text } = {}) {
+  const body = text ?? 'Domain Control Validation (Part 2)\nThe validation code for Order #2431235859 has been sent to you in the email with reference #29745.\nPlease specify it in the following field and click Next.\n© Copyright 2026. All rights reserved.';
+  const doc = { defaultView: null, location: { href: `https://${host}/products/EnterDCVCode?orderNumber=2431235859`, hostname: host }, body: { innerText: body } };
+  const win = {}; win.top = win; doc.defaultView = win;
+  const mk = (tag, attrs, value = '') => ({
+    nodeType: 1, tagName: tag.toUpperCase(), type: attrs.type || 'text', value, ownerDocument: doc,
+    getAttribute: (n) => (n in attrs ? attrs[n] : null), labels: [],
+    closest(sel) { return /input\[type=submit\]/.test(sel) && this.type === 'submit' ? this : (sel === 'form' ? form : null); },
+  });
+  const field = mk('input', { type: 'text', name: fieldName }, fieldValue);
+  const next = mk('input', { type: 'submit' }, 'Next >');
+  const form = { nodeType: 1, tagName: 'FORM', ownerDocument: doc, getAttribute: () => null, querySelectorAll: () => [field] };
+  field.form = form; next.form = form;
+  doc.querySelectorAll = (sel) => (/input/.test(sel) ? [field] : []);
+  return { field, next, form, doc };
+}
+
+test('a code field whose name only contains cvc / cvv / csc letters is not a card field; the code words still are', () => {
+  for (const name of ['dcvCode', 'dcvcode', 'DCV_CODE', 'discScore', 'macvcEnabled']) {
+    assert.equal(CM.fieldKind(el('input', { name })), null, name);
+  }
+  assert.equal(CM.fieldKind(el('input', { name: 'verificationCode' })), null, 'an email / sign-in code');
+  for (const name of ['card_cvv', 'cardCvc', 'CVV2', 'cvc', 'ccCSC', 'creditcardcvv', 'card[cvc]', 'txtCVVNumber', 'cvn', 'encryptedSecurityCode', 'x_card_code', 'cardVerificationValue']) {
+    assert.equal(CM.fieldKind(el('input', { name })), 'card', name);
+  }
+  // request bodies: card keys still masked as before
+  assert.equal(CM.redactBody('{"payment":{"cvv":"123","verificationCode":"9"}}', 'https://shop.test/pay'), '{"payment":{"cvv":"[masked card field]","verificationCode":"[masked card field]"}}');
+});
+
+test('Sectigo domain-validation "Next >" is not a money action, and its code is not masked; the same form with a CVC field is', () => {
+  const s = dcvPage();
+  assert.equal(CM.fieldKind(s.field), null);
+  assert.equal(CM.isPayControl(s.next), false);
+  assert.equal(CM.moneyAction(s.next), null);
+  assert.equal(CM.moneyAction(s.form), null, 'Enter in the field');
+  assert.equal(CM.moneyVerdict(s.next, { approval: null, why: 'no money approval for this session' }), null);
+  assert.equal(CM.isMoneyPage(s.doc), false);
+  // a real checkout step keeps its guard: a card field in the form makes its submit a pay control
+  const c = dcvPage({ fieldName: 'cardCvc', host: 'shop.test', text: 'Payment details' });
+  assert.equal(CM.fieldKind(c.field), 'card');
+  assert.ok(CM.moneyAction(c.next), 'Next on a card form');
+  assert.equal(CM.moneyVerdict(c.next, { approval: null, why: 'no money approval for this session' }).refuse, true);
+});

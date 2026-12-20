@@ -11,6 +11,11 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-20 — extension 0.4.77: "cvc" / "cvv" / "csc" in a field name only as a word (HO-261220-073542-c6e7)
+- **What:** `cardMask.js` `nameSaysCard` matched the 3-letter card codes anywhere in a field's name. Sectigo's domain-validation page (secure.trust-provider.com/products/EnterDCVCode) has one field, `name="dcvCode"`: "dcvcode" holds "cvc", so the field counted as a card field, its code was masked in reads, and the form's "Next >" became a pay control (isPayControl: submits a form holding a card field). The money guard refused it on mac-2. Now cvc/cvv/cvn/csc count only as a word of the name (card_cvv, cardCvc, CVV2, ccCSC, creditcardcvv); long tokens (securitycode, cardcode, cardverification, …) still match anywhere. Plain `verificationCode` (an email / sign-in code) is no longer a card name. Request-body key masking is unchanged.
+- **Why:** Papa's Mac AI, SSL renewal for intellijoy.com, blocked on Next.
+- **Verified:** fast-ext 142/142 (new: the Sectigo form from mac-2's DOM is not a money action, and the same form with a cardCvc field still is; both new tests fail on 0.4.76), fast-dxt 26/26, `e2e-money.mjs` 51/51 on the operator build, `e2e-cardmask.mjs` 29/29.
+
 ## 2026-12-19 — extension 0.4.76 (operator): the grace after Pay holds only in the tab where Pay was clicked (HO-261219-233613-va7x)
 - **What:** `moneyGuard.js` `markCommitted(ap, {tabId})` stores the committing tab; `moneyStateFor(…, {tabId})` refuses a committed approval in any other tab ("already used in another tab"). With 0.4.75's rule (another staged amount refused) the 10-min grace passes only the paid payment's own follow-up steps: same token, site, tab and amount.
 - **Why:** security review of 0.4.75: within the grace, a same-amount payment to another payee would have passed.
