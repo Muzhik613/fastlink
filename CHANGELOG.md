@@ -15,6 +15,8 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `moneyGuard.js` `markCommitted(ap, {tabId})` stores the committing tab; `moneyStateFor(…, {tabId})` refuses a committed approval in any other tab ("already used in another tab"). With 0.4.75's rule (another staged amount refused) the 10-min grace passes only the paid payment's own follow-up steps: same token, site, tab and amount.
 - **Why:** security review of 0.4.75: within the grace, a same-amount payment to another payee would have passed.
 - **Verified:** fast-ext 140/140, fast-dxt 26/26, `e2e-money.mjs` 51/51 (new: same amount in another tab within the grace refused; the code step in the same tab 6 min after Pay still passes).
+- **Live:** mac + mac-2 on 0.4.76-operator 12-19 23:55 (HO-261219-235130-b8qr). Tonight's two payments (8e59b2b3ec $9.86, 28abef02f9 $2.50) were recorded SPENT by the helper on 0.4.75.
+- **Open (backlog):** a read-only rehearsal path. A dry run (inbox-agent zelle_send dry=True, no approval) is refused at the recipient "Pay" (a flow opener), so it never sees "Enrolled as …". Idea: a rehearsal token (minted like a card, `rehearsal: true`) that passes only the steps before an amount is staged, never commits, and is refused on any page showing an amount.
 
 ## 2026-12-19 — extension 0.4.75 (operator): the money guard's grace after Pay is 10 min, follow-up steps only (HO-261219-233028-zgv9)
 - **What:** `moneyGuard.js` `COMMIT_GRACE_MS` 2 → 10 min. `cardMask.js` `moneyVerdict`: while committed, a money action passes unless the page stages another amount (`paymentStaged` and not the approved amount) → refused "the approved payment … was already made". Same token, same site as before.
