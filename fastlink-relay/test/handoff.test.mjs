@@ -1,5 +1,5 @@
 // Human hand-off: fast_handoff makes a one-device, expiring link; the phone page sees only the
-// challenge crop; taps map into that crop on the bound tab; Done ends the link.
+// challenge crop; taps and drags map into that crop on the bound tab; Done ends the link.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeSocket, makeRelay, mcpCall, reply, tick } from './helpers.mjs';
@@ -25,6 +25,7 @@ function autoAnswer(r, ws, override = () => null) {
         const o = override(c);
         const body = o || (c.action === 'handoff_frame' ? { result: { tabId: 7, found: true, crop: CROP, dataUrl: JPEG }, tabId: 7, origin: 'https://demo.test' }
           : c.action === 'handoff_tap' ? { result: { tabId: 7, clickedAt: { x: c.args.x, y: c.args.y } }, tabId: 7, origin: 'https://demo.test' }
+          : c.action === 'handoff_drag' ? { result: { tabId: 7, dragged: {} }, tabId: 7, origin: 'https://demo.test' }
           : c.action === 'fast_list' ? { result: [{ id: 7, url: 'https://demo.test/page', active: true, targetTab: true }] }
           : { error: 'unexpected ' + c.action });
         await reply(r, ws, c.id, body);
@@ -52,6 +53,7 @@ test('fast_handoff returns a link; the first device to poll owns it; it sees onl
   assert.match(data.url, /^https:\/\/relay\.test\/h\/[A-Za-z0-9_-]{43}$/);
   assert.equal(data.tabId, 7);
   assert.equal(data.found, true);
+  assert.equal(bot.calls.find((c) => c.action === 'handoff_frame').args.front, true, 'the first frame brings the tab to the front');
   assert.ok(Date.parse(data.expiresAt) - Date.now() <= 30 * 60000 + 1000, 'capped at 30 minutes');
   assert.ok(![...kv.m.keys()].some((k) => k.includes(data.url.split('/h/')[1])), 'the token itself is never stored');
 
@@ -79,8 +81,21 @@ test('fast_handoff returns a link; the first device to poll owns it; it sees onl
   const out = await phone(env, data.url, 'tap', { method: 'POST', cookie, body: JSON.stringify({ fx: 1.4, fy: 0.5, seq: 1 }) });
   assert.equal(out.status, 400, 'a tap outside the crop is refused');
 
+  // a drag (hCaptcha's "drag the piece" puzzle): its whole path maps into the crop
+  const drag = await phone(env, data.url, 'drag', { method: 'POST', cookie, body: JSON.stringify({ path: [[0, 0], [0.5, 0.5], [1, 1]], seq: 1 }) });
+  assert.deepEqual(await drag.json(), { ok: true });
+  const d = bot.calls.find((c) => c.action === 'handoff_drag');
+  assert.deepEqual([d.args.tabId, d.args.points, d.args.expectOrigin], [7, [{ x: 10, y: 20 }, { x: 60, y: 45 }, { x: 110, y: 70 }], 'https://demo.test']);
+  const dOut = await phone(env, data.url, 'drag', { method: 'POST', cookie, body: JSON.stringify({ path: [[0.2, 0.2], [0.5, 1.2]], seq: 1 }) });
+  assert.equal(dOut.status, 400, 'a drag that leaves the crop is refused');
+  const dOne = await phone(env, data.url, 'drag', { method: 'POST', cookie, body: JSON.stringify({ path: [[0.2, 0.2]], seq: 1 }) });
+  assert.equal(dOne.status, 400, 'a drag needs a path');
+  const dStale = await phone(env, data.url, 'drag', { method: 'POST', cookie, body: JSON.stringify({ path: [[0.2, 0.2], [0.3, 0.3]], seq: 99 }) });
+  assert.equal(dStale.status, 409, 'a drag on a picture the relay no longer knows is stale');
+  assert.equal(bot.calls.filter((c) => c.action === 'handoff_drag').length, 1, 'refused drags never reach the browser');
+
   const w1 = (await mcpCall(r, 'fast_handoff_wait', { handoffId: data.handoffId, waitSec: 0 })).data;
-  assert.deepEqual([w1.status, w1.taps], ['pending', 1]);
+  assert.deepEqual([w1.status, w1.taps], ['pending', 2]);
 
   const done = await phone(env, data.url, 'done', { method: 'POST', cookie, body: '{}' });
   assert.equal((await done.json()).status, 'done');

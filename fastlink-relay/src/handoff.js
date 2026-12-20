@@ -1,10 +1,12 @@
 // Human hand-off (fast_handoff / fast_handoff_wait). An agent that meets a captcha it must not
 // solve asks for a short-lived link; the person opens it on their phone, sees ONLY the
 // challenge region of that one tab (cropped and clipped in the browser: handoff_frame), and
-// their taps become real clicks there (handoff_tap). The agent never solves the check.
+// their taps and drags become real input there (handoff_tap / handoff_drag; hCaptcha now asks
+// for "drag the piece" puzzles). The browser brings the tab to the front for each (a hidden tab
+// holds input for seconds, HO-261220-152002-fc2h). The agent never solves the check.
 //
 // Flow:  agent → fast_handoff (DO: record + first frame) → link https://<relay>/h/<token>
-//        phone → worker /h/<token>[/state|/frame|/tap|/done] → KV token-hash → user's DO
+//        phone → worker /h/<token>[/state|/frame|/tap|/drag|/done] → KV token-hash → user's DO
 //        agent → fast_handoff_wait → pending | done | expired
 // Safety: the token is 32 random bytes and only its SHA-256 is stored; the link is bound to the
 // first device that runs the page (cookie), works for ≤30 min, ends at Done, acts only on the
@@ -26,6 +28,7 @@ async function sha256hex(s) {
 const unwrap = (p) => (p && typeof p === 'object' && 'error' in p ? p : (p?.result ?? p));
 const tooOld = (e) => /Unknown action: handoff_/.test(String(e || ''));
 const OLD_EXT = 'This browser runs a FastLink version without hand-off (needs 0.4.16 or newer). Reload the FastLink extension in that browser to update, then retry.';
+const MAX_DRAG_POINTS = 100;
 
 // In-memory per-handoff state (frames are never stored durably).
 function mem(relay, id) {
@@ -113,7 +116,8 @@ export async function handoffCreate(relay, target, args, { origin, relayOrigin }
   const region = cleanRegion(args.region);
   // The first frame binds the tab (the call's own tabId, else the target tab) and proves the
   // browser can do it. Nothing is created if it can't.
-  const first = unwrap(await relay.callExtension('handoff_frame', { ...(typeof args.tabId === 'number' ? { tabId: args.tabId } : {}), ...(region ? { region } : {}) }, 15000, target));
+  // front: the tab comes to the front for the person (a hidden tab holds their input).
+  const first = unwrap(await relay.callExtension('handoff_frame', { ...(typeof args.tabId === 'number' ? { tabId: args.tabId } : {}), ...(region ? { region } : {}), front: true }, 15000, target));
   if (first?.error) return { error: tooOld(first.error) ? OLD_EXT : first.error };
   if (typeof first?.tabId !== 'number') return { error: 'The browser did not say which tab it read; nothing was created.' };
 
@@ -192,7 +196,7 @@ export async function handleHandoffRoute(request, env) {
   const url = new URL(request.url);
   const [, , token, op = '', extra] = url.pathname.split('/');
   const nf = () => new Response('This link has ended or is not valid.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', ...NOCACHE } });
-  if (!token || token.length < 40 || extra !== undefined || !['', 'state', 'frame', 'tap', 'done'].includes(op)) return nf();
+  if (!token || token.length < 40 || extra !== undefined || !['', 'state', 'frame', 'tap', 'drag', 'done'].includes(op)) return nf();
   const key = await sha256hex(token);
   let entry = null;
   try { entry = JSON.parse((await env.OAUTH_KV.get(KV_PREFIX + key)) || 'null'); } catch { entry = null; }
@@ -205,7 +209,7 @@ export async function handleHandoffRoute(request, env) {
   return stub.fetch(new Request(fwd, {
     method: request.method,
     headers: { 'content-type': 'application/json', 'X-Handoff-Key': key, cookie: request.headers.get('cookie') || '', 'X-Fastlink-User-Id': String(entry.userId) },
-    body: request.method === 'POST' ? (await request.text()).slice(0, 1000) : undefined,
+    body: request.method === 'POST' ? (await request.text()).slice(0, 8000) : undefined,
   }));
 }
 
@@ -253,23 +257,33 @@ export async function handoffRequest(relay, request) {
     relay.audit('handoff_done', {}, true, { name: rec.browser });
     return json({ ok: true, status: 'done' });
   }
-  if (op === 'tap') {
-    const { fx, fy, seq } = body;
-    const crop = m.frame && !m.frame.gone ? m.crops.get(seq) : null;   // the crop of the picture the person saw
+  if (op === 'tap' || op === 'drag') {
+    const crop = m.frame && !m.frame.gone ? m.crops.get(body.seq) : null;   // the crop of the picture the person saw
     if (!crop) return json({ error: 'stale' }, 409);
-    if (!(fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1)) return json({ error: 'outside' }, 400);
+    const inside = (fx, fy) => typeof fx === 'number' && typeof fy === 'number' && fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1;
+    const at = (fx, fy) => ({ x: Math.round(crop.x + fx * crop.w), y: Math.round(crop.y + fy * crop.h) });
+    let action, args;
+    if (op === 'tap') {
+      if (!inside(body.fx, body.fy)) return json({ error: 'outside' }, 400);
+      action = 'handoff_tap'; args = at(body.fx, body.fy);
+    } else {
+      const path = Array.isArray(body.path) ? body.path : null;
+      if (!path || path.length < 2 || path.length > MAX_DRAG_POINTS) return json({ error: 'bad path' }, 400);
+      if (!path.every((p) => Array.isArray(p) && inside(p[0], p[1]))) return json({ error: 'outside' }, 400);
+      action = 'handoff_drag'; args = { points: path.map((p) => at(p[0], p[1])) };
+    }
     if (m.tapBusy) return json({ error: 'busy' }, 429);
-    const x = Math.round(crop.x + fx * crop.w), y = Math.round(crop.y + fy * crop.h);
     m.tapBusy = Date.now();
     try {
       const target = await relay.resolveTarget(rec.browser);
       if (target.error) return json({ error: 'offline' }, 503);
-      const r = unwrap(await relay.callExtension('handoff_tap', { tabId: rec.tabId, x, y, ...(rec.origin ? { expectOrigin: rec.origin } : {}) }, 10000, target));
+      const r = unwrap(await relay.callExtension(action, { tabId: rec.tabId, ...args, ...(rec.origin ? { expectOrigin: rec.origin } : {}) }, 15000, target));
       const ok = !r?.error;
       rec.taps += 1;
       await saveRec(relay, rec);
-      relay.audit('handoff_tap', { x, y }, ok, target);
-      return ok ? json({ ok: true }) : json({ error: r.siteChanged ? 'moved' : 'failed' }, 502);
+      relay.audit(op === 'tap' ? 'handoff_tap' : 'handoff_drag', op === 'tap' ? args : { from: args.points[0], to: args.points[args.points.length - 1] }, ok, target);
+      if (ok) return json({ ok: true });
+      return json({ error: r.siteChanged ? 'moved' : tooOld(r.error) ? 'update' : 'failed' }, 502);
     } finally {
       m.tapBusy = 0;
       if (m.frame) m.frame.at = 0;   // the next poll captures the result of the tap
@@ -306,7 +320,8 @@ const PAGE_HTML = `<!doctype html>
   h1 { font-size:18px; margin:0 0 6px; }
   p.note { margin:0 0 12px; color:var(--mut); }
   #wrap { position:relative; background:var(--card); border-radius:10px; overflow:hidden; box-shadow:0 1px 4px rgba(0,0,0,.15); touch-action:manipulation; min-height:80px; }
-  #img { display:block; width:100%; height:auto; user-select:none; -webkit-user-select:none; }
+  #img { display:block; width:100%; height:auto; user-select:none; -webkit-user-select:none; touch-action:none; -webkit-touch-callout:none; -webkit-user-drag:none; }
+  #trail { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
   #wait { padding:40px 16px; text-align:center; color:var(--mut); }
   #wrap.stale #img { opacity:.35; filter:grayscale(1); }
   #banner { display:none; position:absolute; left:0; right:0; bottom:0; padding:8px; text-align:center; font-size:14px; font-weight:600; background:var(--warn); color:#fff; }
@@ -320,8 +335,8 @@ const PAGE_HTML = `<!doctype html>
 </style>
 </head><body><main>
 <h1>Quick check needed</h1>
-<p class="note">Tap the check below, then the squares it asks for, then Verify. Tap Done when it's finished.</p>
-<div id="wrap"><div id="wait">Loading the live view…</div><img id="img" alt="Live view of the check" hidden><div id="banner">Reconnecting…</div></div>
+<p class="note">Tap the check below, then do what it asks: tap the pictures, or drag the piece with your finger. Tap Done when it's finished.</p>
+<div id="wrap"><div id="wait">Loading the live view…</div><img id="img" alt="Live view of the check" hidden draggable="false"><svg id="trail"><polyline id="line" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke-opacity=".7"/></svg><div id="banner">Reconnecting…</div></div>
 <div id="bar"><span id="st">Connecting…</span><button id="done">Done</button></div>
 </main>
 <script nonce="__NONCE__">
@@ -357,20 +372,56 @@ async function tick() {
   } catch { if (Date.now() - lastOk > 3000) health(false, 'Reconnecting… (no connection)'); } finally { busy = false; }
 }
 setInterval(tick, 300); tick();
-img.addEventListener('click', async (e) => {
+// A touch that moves less than DRAG_PX is a tap; more is a drag, replayed along its path.
+const DRAG_PX = 10, MAX_POINTS = 100;
+const line = document.getElementById('line');
+line.style.stroke = getComputedStyle(document.documentElement).getPropertyValue('--acc');
+let gesture = null;
+function rel(e) { const b = img.getBoundingClientRect(); return [Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)), Math.min(1, Math.max(0, (e.clientY - b.top) / b.height))]; }
+function drawTrail(pts) {
+  const w = wrap.getBoundingClientRect(), b = img.getBoundingClientRect();
+  line.setAttribute('points', pts.map(([fx, fy]) => ((b.left - w.left) + fx * b.width) + ',' + ((b.top - w.top) + fy * b.height)).join(' '));
+}
+img.addEventListener('pointerdown', (e) => {
   if (over) return;
-  if (tapping || wrap.classList.contains('stale')) { st.textContent = tapping ? 'One moment, the last tap is still going…' : 'Wait until the view is live again'; return; }
-  const b = img.getBoundingClientRect(), w = wrap.getBoundingClientRect();
-  const fx = (e.clientX - b.left) / b.width, fy = (e.clientY - b.top) / b.height;
-  const d = document.createElement('div'); d.className = 'dot';
-  d.style.left = (e.clientX - w.left) + 'px'; d.style.top = (e.clientY - w.top) + 'px';
-  wrap.appendChild(d); setTimeout(() => d.remove(), 900);
-  st.textContent = 'Tapping…'; tapping = true;
+  e.preventDefault();
+  try { img.setPointerCapture(e.pointerId); } catch {}
+  gesture = { id: e.pointerId, x0: e.clientX, y0: e.clientY, moved: false, path: [rel(e)], seq, cx: e.clientX, cy: e.clientY };
+});
+img.addEventListener('pointermove', (e) => {
+  const g = gesture; if (!g || e.pointerId !== g.id) return;
+  if (!g.moved && Math.hypot(e.clientX - g.x0, e.clientY - g.y0) < DRAG_PX) return;
+  g.moved = true;
+  if (Math.hypot(e.clientX - g.cx, e.clientY - g.cy) >= 4) { g.path.push(rel(e)); g.cx = e.clientX; g.cy = e.clientY; }
+  drawTrail(g.path);
+});
+img.addEventListener('pointercancel', () => { gesture = null; line.setAttribute('points', ''); });
+img.addEventListener('pointerup', async (e) => {
+  const g = gesture; gesture = null;
+  if (!g || e.pointerId !== g.id || over) return;
+  if (tapping || wrap.classList.contains('stale')) { line.setAttribute('points', ''); st.textContent = tapping ? 'One moment, the last tap is still going…' : 'Wait until the view is live again'; return; }
+  let op, body;
+  if (g.moved) {
+    g.path.push(rel(e));
+    let path = g.path;
+    if (path.length > MAX_POINTS) { const k = (path.length - 1) / (MAX_POINTS - 1); path = Array.from({ length: MAX_POINTS }, (_, i) => g.path[Math.round(i * k)]); }
+    op = 'drag'; body = { path, seq: g.seq };
+    drawTrail(path); setTimeout(() => line.setAttribute('points', ''), 900);
+    st.textContent = 'Dragging…';
+  } else {
+    const [fx, fy] = g.path[0], w = wrap.getBoundingClientRect();
+    const d = document.createElement('div'); d.className = 'dot';
+    d.style.left = (g.x0 - w.left) + 'px'; d.style.top = (g.y0 - w.top) + 'px';
+    wrap.appendChild(d); setTimeout(() => d.remove(), 900);
+    op = 'tap'; body = { fx, fy, seq: g.seq };
+    st.textContent = 'Tapping…';
+  }
+  tapping = true;
   try {
-    const r = await (await fetch(base + '/tap', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fx, fy, seq }) })).json();
+    const r = await (await fetch(base + '/' + op, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json();
     if (r.status && r.status !== 'pending') return end(r.status);
-    st.textContent = r.ok ? 'Live' : r.error === 'busy' ? 'One moment, the last tap is still going…' : r.error === 'stale' ? 'The view just changed; tap again' : r.error === 'moved' ? 'The page moved on' : 'That tap did not go through, try again';
-  } catch { st.textContent = 'That tap did not go through, try again'; }
+    st.textContent = r.ok ? 'Live' : r.error === 'busy' ? 'One moment, the last tap is still going…' : r.error === 'stale' ? 'The view just changed; try again' : r.error === 'moved' ? 'The page moved on' : r.error === 'update' ? 'Dragging needs a newer FastLink in that browser' : 'That did not go through, try again';
+  } catch { st.textContent = 'That did not go through, try again'; }
   finally { tapping = false; }
 });
 doneBtn.addEventListener('click', async () => {
