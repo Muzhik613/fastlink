@@ -229,8 +229,9 @@
   // The money guard's verdict on activating `el`. `money` = { approval: {amount, payee, card} | null, committed, why }
   // from the service worker. → null (not a money action) | { allow, commit?, note, hit } | { refuse, why, hit }.
   //   no approval                      → refused
-  //   committed (approved payment confirmed in the last 2 min) → allowed (a code / final confirm step)
-  //   the page shows payee AND amount  → allowed; this click commits the approval (it is spent 2 min later)
+  //   committed (approved payment confirmed in the last 10 min) → allowed (a code / final confirm step), unless the
+  //                                    page stages another amount (a new payment) → refused
+  //   the page shows payee AND amount  → allowed; this click commits the approval (it is spent 10 min later)
   //   no amount on the page yet (opening the flow, picking the recipient: "Send a Wire/ACH", Zelle's "Pay") → allowed
   //   an amount on the page, not this payee + amount → refused: this page is not the approved payment
   function moneyVerdict(el, money) {
@@ -238,8 +239,12 @@
     if (!hit) return null;
     const ap = money && money.approval;
     if (!ap) return { refuse: true, hit, why: (money && money.why) || 'no money approval for this session' };
-    if (money.committed) return { allow: true, hit, commit: false, note: 'a confirm step of the approved payment' };
     const s = moneyShows(hit.control.ownerDocument, ap);
+    // after the commit only the approved payment's own follow-up steps: a page staging ANOTHER amount is a new payment
+    if (money.committed) {
+      if (paymentStaged(hit.control.ownerDocument) && !s.amount) return { refuse: true, hit, why: `the approved payment (${ap.amount} to ${ap.payee}) was already made; this page stages another amount` };
+      return { allow: true, hit, commit: false, note: 'a confirm step of the approved payment' };
+    }
     if (s.payee && s.amount) return { allow: true, hit, commit: true, note: 'the approved payment' };
     if (!paymentStaged(hit.control.ownerDocument)) return { allow: true, hit, commit: false, note: 'a step of the approved payment before its amount' };
     return { refuse: true, hit, why: `this page does not show the approved payment (${ap.amount} to ${ap.payee}${s.payee ? '; the amount differs' : s.amount ? '; the payee differs' : ''})` };

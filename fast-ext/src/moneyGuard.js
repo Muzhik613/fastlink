@@ -9,7 +9,8 @@
 //   • scoped: only on `site` (the tab's host or a subdomain), only while the page shows `payee` and `amount`
 //     (or a flow-opening control like "Send a Wire/ACH"; cardMask.js moneyVerdict);
 //   • one use: the first money action on a page showing payee + amount COMMITS it; for COMMIT_GRACE_MS after that
-//     (a code / final confirm step) money actions on the site pass, then it is spent for good (chrome.storage.local);
+//     (a code / final confirm step) money actions on the site pass unless the page stages another amount, then it is
+//     spent for good (chrome.storage.local);
 //   • expiry: `exp` (ms since epoch).
 // Routes: fast_click (text, id, ref, selector, frame), fast_key_press (Enter / Space on the focused element) are judged
 // in page.js; fast_click_xy and a fast_type with a newline are probed here before the trusted input is sent;
@@ -18,7 +19,9 @@
 
 import './cardMask.js';
 
-export const COMMIT_GRACE_MS = 2 * 60 * 1000;
+// 10 min (HO-261219-233028-zgv9): BofA's steps after Pay (OK for someone new, Send Code, the SMS code + card, Submit)
+// take a claude -p run longer than 2 min; past the grace the payment died already spent.
+export const COMMIT_GRACE_MS = 10 * 60 * 1000;
 const USED_KEY = 'fastlink.moneyApprovals';   // nonce → { commitAt, card, exp }
 const JUDGED = new Set(['fast_click', 'fast_key_press']);
 

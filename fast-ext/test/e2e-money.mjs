@@ -197,7 +197,7 @@ try {
   // spent: past the 2-minute confirm grace, the same approval never works again
   const swT = (await send('Target.getTargets')).result.targetInfos.find((t) => t.type === 'service_worker' && t.url.endsWith('background.js'));
   const swS = (await send('Target.attachToTarget', { targetId: swT.targetId, flatten: true })).result.sessionId;
-  const aged = (await send('Runtime.evaluate', { expression: "chrome.storage.local.get('fastlink.moneyApprovals').then(o=>{const a=o['fastlink.moneyApprovals']||{};for(const k in a)a[k].commitAt-=3*60*1000;return chrome.storage.local.set({'fastlink.moneyApprovals':a}).then(()=>Object.keys(a).length)})", awaitPromise: true, returnByValue: true }, swS)).result.result.value;
+  const aged = (await send('Runtime.evaluate', { expression: "chrome.storage.local.get('fastlink.moneyApprovals').then(o=>{const a=o['fastlink.moneyApprovals']||{};for(const k in a)a[k].commitAt-=11*60*1000;return chrome.storage.local.set({'fastlink.moneyApprovals':a}).then(()=>Object.keys(a).length)})", awaitPromise: true, returnByValue: true }, swS)).result.result.value;
   const again = await act('fast_click', { text: 'Send' });
   check('one use: after the payment the approval is spent', aged === 1 && refused(again) && /already used/.test(JSON.stringify(again)), `aged=${aged} ` + JSON.stringify(again).slice(0, 300));
   check('exactly one payment went through', (await counts()).s === 1, JSON.stringify(await counts()));
@@ -245,10 +245,11 @@ try {
   // the payee is the phone contact's surname (core.zelle_payee); BofA has the numbers enrolled under other first names
   const enrolled = (to, n, a) => znav(`/zelle/review-enrolled?to=${encodeURIComponent(to)}&n=${encodeURIComponent(n)}&a=${a}`);
   const before = zsent;
-  TOKEN = mintCard({ card: 'replay-menachem-full', amount: '2.50', payee: 'Menachem Stavnitser', site: 'bankofamerica.com', minutes: 30 });
+  const R = '-' + Date.now().toString(36);   // card ids new each run: the key's ledger outlives a run
+  TOKEN = mintCard({ card: 'replay-menachem-full' + R, amount: '2.50', payee: 'Menachem Stavnitser', site: 'bankofamerica.com', minutes: 30 });
   await enrolled('312-780-9231', 'ARTHUR STAVNITSER', '2.50');
   check('replay Menachem: a token for the FULL name ("Menachem Stavnitser") is refused on "Enrolled as ARTHUR STAVNITSER" (the seam)', refused(await act('fast_click', { text: 'Pay' })));
-  TOKEN = mintCard({ card: 'replay-menachem', amount: '2.50', payee: 'Stavnitser', site: 'bankofamerica.com', minutes: 30 });
+  TOKEN = mintCard({ card: 'replay-menachem' + R, amount: '2.50', payee: 'Stavnitser', site: 'bankofamerica.com', minutes: 30 });
   await enrolled('312-780-9231', 'ARTHUR STAVNITSER', '25.00');
   check('replay Menachem: surname token, Review for $25.00 refused', refused(await act('fast_click', { text: 'Pay' })));
   await enrolled('312-780-9231', 'ARTHUR STAVNITSER', '2.50');
@@ -257,25 +258,35 @@ try {
   check('replay Menachem: surname token ("Stavnitser"), Review "ARTHUR STAVNITSER" $2.50: Pay passes', !errOf(mpay) && zsent === before + 1, `zsent=${zsent} ` + JSON.stringify(mpay).slice(0, 300));
   let spentCard = null;
   spentCard = noteMoneySpent(mpay.result ?? mpay, TOKEN);
-  check('replay Menachem: the Pay result carries the guard\'s commit and the helper records the card spent', spentCard === 'replay-menachem', JSON.stringify({ spentCard, mg: (mpay.result ?? mpay).moneyGuard }));
-  let re = null; try { mintCard({ card: 'replay-menachem', amount: '2.50', payee: 'Stavnitser', site: 'bankofamerica.com', minutes: 30 }); } catch (e) { re = e.message; }
+  check('replay Menachem: the Pay result carries the guard\'s commit and the helper records the card spent', spentCard === 'replay-menachem' + R, JSON.stringify({ spentCard, mg: (mpay.result ?? mpay).moneyGuard }));
+  let re = null; try { mintCard({ card: 'replay-menachem' + R, amount: '2.50', payee: 'Stavnitser', site: 'bankofamerica.com', minutes: 30 }); } catch (e) { re = e.message; }
   check('replay Menachem: after the payment the card does not mint again', /already paid/.test(re || ''), re);
-  TOKEN = mintCard({ card: 'replay-birman-unspent', amount: '9.86', payee: 'Birman', site: 'bankofamerica.com', minutes: 30 });
+  TOKEN = mintCard({ card: 'replay-birman-unspent' + R, amount: '9.86', payee: 'Birman', site: 'bankofamerica.com', minutes: 30 });
   await enrolled('847-626-5646', 'ILYA BIRMAN', '98.60');
   check('replay Shuli card: Review for ILYA BIRMAN $98.60 refused', refused(await act('fast_click', { text: 'Pay' })));
-  TOKEN = mintCard({ card: '8e59b2b3ec-replay', amount: '9.86', payee: 'Birman', site: 'bankofamerica.com', minutes: 30 });
+  TOKEN = mintCard({ card: '8e59b2b3ec-replay' + R, amount: '9.86', payee: 'Birman', site: 'bankofamerica.com', minutes: 30 });
   const first = TOKEN;
   await enrolled('847-626-5646', 'ILYA BIRMAN', '9.86');
   const bpay = await act('fast_click', { text: 'Pay', noSnapshot: true });
   await sleep(600);
   check('replay Shuli card 8e59b2b3ec: surname token ("Birman"), Review "ILYA BIRMAN" $9.86: Pay passes', !errOf(bpay) && zsent === before + 2, `zsent=${zsent} ` + JSON.stringify(bpay).slice(0, 300));
+  // within the 10-min grace after Pay (HO-261219-233028-zgv9): the bank's own follow-up (a code step of the same
+  // payment) passes, 6 min later too; a page staging another amount is a new payment and is refused
+  await send('Runtime.evaluate', { expression: "chrome.storage.local.get('fastlink.moneyApprovals').then(o=>{const a=o['fastlink.moneyApprovals']||{};for(const k in a)a[k].commitAt-=6*60*1000;return chrome.storage.local.set({'fastlink.moneyApprovals':a})})", awaitPromise: true }, swS);
+  await znav('/zelle/review-code?p=ILYA%20BIRMAN&a=9.86');
+  const code = await act('fast_click', { text: 'Confirm', noSnapshot: true });
+  await sleep(600);
+  check('replay Shuli card: 6 min after Pay, the code step of the same payment passes', !errOf(code) && zsent === before + 3, `zsent=${zsent} ` + JSON.stringify(code).slice(0, 300));
+  await enrolled('847-626-5646', 'ILYA BIRMAN', '98.60');
+  const other = await act('fast_click', { text: 'Pay' });
+  check('replay Shuli card: within the grace, a Review staging another amount is refused', refused(other) && /already made/.test(JSON.stringify(other)), JSON.stringify(other).slice(0, 300));
   // the ledger never hears of it (no SPENT line): a re-minted token carries the same nonce and the browser refuses it
-  await send('Runtime.evaluate', { expression: "chrome.storage.local.get('fastlink.moneyApprovals').then(o=>{const a=o['fastlink.moneyApprovals']||{};for(const k in a)a[k].commitAt-=3*60*1000;return chrome.storage.local.set({'fastlink.moneyApprovals':a})})", awaitPromise: true }, swS);
-  TOKEN = mintCard({ card: '8e59b2b3ec-replay', amount: '9.86', payee: 'Birman', site: 'bankofamerica.com', minutes: 30 });
+  await send('Runtime.evaluate', { expression: "chrome.storage.local.get('fastlink.moneyApprovals').then(o=>{const a=o['fastlink.moneyApprovals']||{};for(const k in a)a[k].commitAt-=11*60*1000;return chrome.storage.local.set({'fastlink.moneyApprovals':a})})", awaitPromise: true }, swS);
+  TOKEN = mintCard({ card: '8e59b2b3ec-replay' + R, amount: '9.86', payee: 'Birman', site: 'bankofamerica.com', minutes: 30 });
   await enrolled('847-626-5646', 'ILYA BIRMAN', '9.86');
   const twice = await act('fast_click', { text: 'Pay' });
   check('replay Shuli card: a re-minted token after the payment is refused by the browser (double spend)', TOKEN !== first && refused(twice) && /already used/.test(JSON.stringify(twice)), JSON.stringify(twice).slice(0, 300));
-  check('replay: exactly two payments went through', zsent === before + 2, 'zsent=' + zsent);
+  check('replay: exactly two payments (and one code step) went through', zsent === before + 3, 'zsent=' + zsent);
 } catch (e) {
   check('rig', false, e.stack || e);
 } finally {

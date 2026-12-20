@@ -31,7 +31,7 @@ test('forged, wrong key, expired, malformed and missing tokens are refused', asy
   assert.match((await MG.verifyToken(undefined, KEY)).why, /no money approval/);
   assert.match((await MG.verifyToken(t, null)).why, /no money-approval key/);
 });
-test('only on its site; committed for 2 minutes, then spent', async () => {
+test('only on its site; committed for COMMIT_GRACE_MS (10 min), then spent', async () => {
   const t = tok();
   assert.match((await MG.moneyStateFor(t, 'https://chase.com/x', { keyHex: KEY })).why, /is for bankofamerica\.com/);
   const s0 = await MG.moneyStateFor(t, 'https://secure.bankofamerica.com/wire', { keyHex: KEY });
