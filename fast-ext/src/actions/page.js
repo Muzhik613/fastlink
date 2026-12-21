@@ -556,6 +556,52 @@ const INDEX = (typeof window !== 'undefined' && window.__fastlinkIndex)
     };
 if (typeof window !== 'undefined') window.__fastlinkIndex = INDEX;
 
+// SHADOW ROOTS. A MutationObserver on `document` never sees mutations inside a shadow root, and
+// web components (Lit, Stencil: Chase's mds-list-item / mds-button) render their content there
+// AFTER they are connected, often after a view change in an SPA. Those anchors were never indexed:
+// fb#48 / HO-261221-143918-zjt8, Chase's "Confirm your identity" read count:0 on mac-2 while a fresh
+// load of the same page (walked after it rendered) read fine. So every open shadow root a walk
+// reaches is observed too (and again whenever the observer is rebuilt), and a custom element seen
+// before its shadow root exists is checked again at the next read.
+const OBS_OPTS = {
+  subtree: true,
+  childList: true,
+  attributes: true,
+  attributeFilter: ['role','aria-label','aria-labelledby','href','contenteditable','tabindex','type','placeholder'],
+};
+const shadowState = () => {
+  if (!INDEX.shadowRoots) INDEX.shadowRoots = new Set();       // observed open shadow roots
+  if (!INDEX.shadowLater) INDEX.shadowLater = new Set();       // custom elements with no shadow root yet
+  return INDEX;
+};
+const watchShadow = (root) => {
+  const st = shadowState();
+  if (st.shadowRoots.has(root)) return;
+  st.shadowRoots.add(root);
+  if (INDEX.observer) { try { INDEX.observer.observe(root, OBS_OPTS); } catch {} }
+};
+// Push an element's shadow children onto a walk stack (and watch the root), or remember a custom
+// element whose shadow root may come later.
+const descendShadow = (el, stack) => {
+  const r = el.shadowRoot;
+  if (r) {
+    watchShadow(r);
+    if (r.children) for (let i = r.children.length - 1; i >= 0; i--) stack.push(r.children[i]);
+  } else if (el.tagName && el.tagName.includes('-')) {
+    shadowState().shadowLater.add(el);
+  }
+};
+// At read time: hosts that have since attached a shadow root get it walked and watched; roots
+// whose host left the page are dropped.
+const catchUpShadows = () => {
+  const st = shadowState();
+  for (const el of st.shadowLater) {
+    if (!el.isConnected) { st.shadowLater.delete(el); continue; }
+    if (el.shadowRoot) { st.shadowLater.delete(el); watchShadow(el.shadowRoot); PENDING.adds.add(el); }
+  }
+  for (const r of st.shadowRoots) if (!r.host || !r.host.isConnected) st.shadowRoots.delete(r);
+};
+
 // Decide if an entry should also live in the options side-set.
 const isOptionEntry = (entry) => {
   if (!entry || entry.kind !== 'click') return false;
@@ -825,9 +871,7 @@ const stepInitWalk = (budget, overBudget) => {
       if (!SKIP_SUBTREE.has(tag)) {
         indexElement(el);
         if (el.children) for (let i = el.children.length - 1; i >= 0; i--) stack.push(el.children[i]);
-        if (el.shadowRoot && el.shadowRoot.children) {
-          for (let i = el.shadowRoot.children.length - 1; i >= 0; i--) stack.push(el.shadowRoot.children[i]);
-        }
+        descendShadow(el, stack);
         if (tag === 'iframe') {
           const doc = ownedFrameDoc(el);
           if (doc) {
@@ -960,9 +1004,7 @@ const stepCursor = (cur) => {
   try { cur.onEl(el); } catch {}
   if (!cur.descend) return;
   if (el.children) for (let i = el.children.length - 1; i >= 0; i--) cur.stack.push(el.children[i]);
-  if (el.shadowRoot && el.shadowRoot.children) {
-    for (let i = el.shadowRoot.children.length - 1; i >= 0; i--) cur.stack.push(el.shadowRoot.children[i]);
-  }
+  descendShadow(el, cur.stack);
   if (tag === 'iframe') {
     const doc = ownedFrameDoc(el);
     if (doc) {
@@ -1137,14 +1179,9 @@ const setupObserver = () => {
     // Angular. Content-entry text staleness is fine; it's refreshed by the
     // snapshot-time drain / detached cleanup. This is PREVENTIVE (fewer records
     // ever made), complementing the reactive storm breaker.
-    obs.observe(document, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: [
-        'role','aria-label','aria-labelledby','href','contenteditable','tabindex','type','placeholder',
-      ],
-    });
+    obs.observe(document, OBS_OPTS);
+    // a rebuilt observer (after idle-suspend or a storm) watches the known shadow roots again
+    for (const r of shadowState().shadowRoots) { try { obs.observe(r, OBS_OPTS); } catch {} }
     INDEX.observer = obs;
     INDEX.suspended = false;
     INDEX.mutWindowStart = nowMs();
@@ -1386,6 +1423,7 @@ const serializeSnapshot = async (viewportOnly, opts) => {
   // post-nav snapshots reflect the dropdown / modal that just appeared.
   // Bounded by both op count AND wall-clock time so a giant listbox
   // expansion can't hang the snapshot.
+  catchUpShadows();
   drainPendingSync(2000, drainMs);
   // Opt-in overlay/portal sweep: directly scan known popover containers and
   // force-index their interactive items so currently-open Radix/MUI/react-select
