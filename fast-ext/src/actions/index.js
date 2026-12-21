@@ -3,7 +3,7 @@ import { showCallDetails, extraActions, moneyGuard } from '../callHooks.js';
 import { guarded } from './leaveGuard.js';
 import { takeScreenshot }  from './screenshot.js';
 import { getText }         from './text.js';
-import { clickXY, typeText, wheelScroll } from './input.js';
+import { clickXY, typeText, wheelScroll, focusedFrame } from './input.js';
 import { handoffActions } from './handoff.js';
 import { updateSelf } from '../reloadSelf.js';
 import { fetchInPage } from './fetchInPage.js';
@@ -13,7 +13,7 @@ import { captureStart } from './capture.js';
 import '../cardMask.js';
 import { sheetAction } from './sheet.js';
 import { waitForNetworkIdle, pendingNow } from './waitIdle.js';
-import { frameRead, waitTextAnyFrame, snapshotWithFrames, actWithFrames, inNamedFrame, withFrameHitSnapshot, framesAppeared, withSelectorFrameHint, capRead, READ_MAX, READ_MAX_FULL } from './frames.js';
+import { frameRead, waitTextAnyFrame, snapshotWithFrames, actWithFrames, inNamedFrame, keyPressInFocus, withFrameHitSnapshot, framesAppeared, withSelectorFrameHint, capRead, READ_MAX, READ_MAX_FULL } from './frames.js';
 import { isInjectableUrl, missingTabError, wakeTab, explainHostRefused, executeMasked, reinjectPageScript } from '../util.js';
 import { gateCall } from '../paymentGate.js';
 import { moneyCall, moneySheet } from '../moneyGuard.js';
@@ -297,6 +297,12 @@ async function runOne(action, args) {
   if (action === 'fast_snapshot') {
     const a = args || {};
     return capRead(await snapshotWithFrames(await frameCtx(a.tabId), a), a.full ? READ_MAX_FULL : READ_MAX, { full: !!a.full });
+  }
+  if (action === 'fast_key_press') {
+    const ctx = await frameCtx(args.tabId);
+    const fid = await focusedFrame(ctx.tabId);
+    if (fid === null) return { error: 'fast_key_press: focus is inside a frame FastLink cannot reach, so the key was not sent (nothing done)', code: 'focus_unreachable', hint: 'fast_click the field (it may be in a frame: fast_snapshot lists frames), then fast_type' };
+    return keyPressInFocus(ctx, args, fid);
   }
   if (FRAME_AWARE.has(action)) { const ctx = await frameCtx(args.tabId); return withAppeared(ctx, await actWithFrames(ctx, action, args)); }
   // fast_scroll {frame}: scroll inside one visible frame (its document or a scroller in it)

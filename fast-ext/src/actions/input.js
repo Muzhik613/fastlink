@@ -384,6 +384,16 @@ async function probeFocus(tabId) {
   );
 }
 
+// The frame that holds the focused element: 0 for the top document (focus in a frame the top
+// document writes and reads itself ends there too), or the frame's id. null when focus sits in a
+// frame the extension cannot inject into. fast_key_press sends its keys there (fb#49).
+export async function focusedFrame(tabId) {
+  let f;
+  try { f = await probeFocus(tabId); } catch { return 0; }
+  if (f && f.reachable === false && f.tag === 'iframe') return null;
+  return (f && typeof f.frameId === 'number') ? f.frameId : 0;
+}
+
 // How a refusal names what had focus.
 function describeFocus(d) {
   if (!d || d.tag === 'none') return 'nothing';

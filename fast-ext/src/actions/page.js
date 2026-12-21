@@ -435,7 +435,16 @@ const ownedFrameDoc = (el) => {
   if (!doc) return null;
   let url = '';
   try { url = String(doc.URL || ''); } catch {}
-  return /^https?:/i.test(url) ? null : doc;
+  if (!/^https?:/i.test(url)) return doc;
+  // document.open()/write() (Amazon's apx-secure-iframe, fb#49) gives the frame the URL of the
+  // document that wrote it, so an http URL alone does not make it a document of its own: a frame
+  // that names no http src and carries its writer's URL is still the parent's to read.
+  let src = '';
+  try { src = el.getAttribute('src') || ''; } catch {}
+  if (/^\s*https?:/i.test(src) || (src && !/^\s*about:/i.test(src))) return null;
+  let own = '';
+  try { own = String(el.ownerDocument.URL || ''); } catch {}
+  return url === own ? doc : null;
 };
 
 // Walks the composed tree (shadow roots + parent-written iframes). Generic
@@ -570,8 +579,9 @@ const OBS_OPTS = {
   attributeFilter: ['role','aria-label','aria-labelledby','href','contenteditable','tabindex','type','placeholder'],
 };
 const shadowState = () => {
-  if (!INDEX.shadowRoots) INDEX.shadowRoots = new Set();       // observed open shadow roots
+  if (!INDEX.shadowRoots) INDEX.shadowRoots = new Set();       // observed open shadow roots + parent-written frame documents
   if (!INDEX.shadowLater) INDEX.shadowLater = new Set();       // custom elements with no shadow root yet
+  if (!INDEX.frameDocs) INDEX.frameDocs = new Map();         // parent-written iframe → the document walked
   return INDEX;
 };
 const watchShadow = (root) => {
@@ -599,7 +609,35 @@ const catchUpShadows = () => {
     if (!el.isConnected) { st.shadowLater.delete(el); continue; }
     if (el.shadowRoot) { st.shadowLater.delete(el); watchShadow(el.shadowRoot); PENDING.adds.add(el); }
   }
-  for (const r of st.shadowRoots) if (!r.host || !r.host.isConnected) st.shadowRoots.delete(r);
+  for (const r of st.shadowRoots) {
+    if (r.nodeType === 9) { const w = r.defaultView; if (!w || !w.frameElement || !w.frameElement.isConnected || ownedFrameDoc(w.frameElement) !== r) st.shadowRoots.delete(r); }
+    else if (!r.host || !r.host.isConnected) st.shadowRoots.delete(r);
+  }
+  // a parent-written frame whose document was swapped since it was walked (srcdoc loading after
+  // insertion, a frame that had no document yet): walk the frame again; it watches the new one
+  for (const [el, doc] of st.frameDocs) {
+    if (!el.isConnected) { st.frameDocs.delete(el); continue; }
+    const now = ownedFrameDoc(el);
+    if (now !== doc) { st.frameDocs.delete(el); PENDING.adds.add(el); }
+  }
+};
+// fb#49 / HO-261221-161502-as9f: the same for frames the page writes itself (no src: about:blank,
+// srcdoc). Amazon's "Add a credit or debit card" opens its form in iframe.apx-secure-iframe, written
+// by script AFTER the page was walked: the walk had read that frame once (empty) and nothing watched
+// it, so the card fields were never listed. Each such frame's document is observed like a shadow
+// root, and remembered so a swapped document is noticed at the next read (catchUpShadows).
+const FRAME_DOCS_MAX = 200;
+const descendFrame = (el, stack) => {
+  const st = shadowState();
+  const doc = ownedFrameDoc(el);
+  if (!st.frameDocs.has(el) && st.frameDocs.size >= FRAME_DOCS_MAX) { /* past the cap: walked, not watched */ }
+  else {
+    st.frameDocs.set(el, doc);
+    if (doc) watchShadow(doc);
+  }
+  if (!doc) return;
+  const inner = doc.body || doc.documentElement;
+  if (inner && inner.children) for (let i = inner.children.length - 1; i >= 0; i--) stack.push(inner.children[i]);
 };
 
 // Decide if an entry should also live in the options side-set.
@@ -872,15 +910,7 @@ const stepInitWalk = (budget, overBudget) => {
         indexElement(el);
         if (el.children) for (let i = el.children.length - 1; i >= 0; i--) stack.push(el.children[i]);
         descendShadow(el, stack);
-        if (tag === 'iframe') {
-          const doc = ownedFrameDoc(el);
-          if (doc) {
-            const inner = doc.body || doc.documentElement;
-            if (inner && inner.children) {
-              for (let i = inner.children.length - 1; i >= 0; i--) stack.push(inner.children[i]);
-            }
-          }
-        }
+        if (tag === 'iframe') descendFrame(el, stack);
       }
     }
     if (overBudget && overBudget()) break;
@@ -1005,15 +1035,7 @@ const stepCursor = (cur) => {
   if (!cur.descend) return;
   if (el.children) for (let i = el.children.length - 1; i >= 0; i--) cur.stack.push(el.children[i]);
   descendShadow(el, cur.stack);
-  if (tag === 'iframe') {
-    const doc = ownedFrameDoc(el);
-    if (doc) {
-      const inner = doc.body || doc.documentElement;
-      if (inner && inner.children) {
-        for (let i = inner.children.length - 1; i >= 0; i--) cur.stack.push(inner.children[i]);
-      }
-    }
-  }
+  if (tag === 'iframe') descendFrame(el, cur.stack);
 };
 
 const hasPending = () =>
@@ -3089,7 +3111,17 @@ async function runPageAction(action, args) {
     // Returns what the key did: target, url change and a settled snapshot.
     const key = args.key;
     if (!key) return { error: 'key required' };
-    const el = document.activeElement || document.body;
+    // The focused element itself: down open shadow roots and into frames this document writes and
+    // reads (ownedFrameDoc). Focus in Amazon's apx-secure-iframe left document.activeElement on the
+    // <iframe>, so the keys went to the frame element, not the field (fb#49).
+    let el = document.activeElement || document.body;
+    for (let d = 0; d < 20 && el; d++) {
+      if (el.shadowRoot && el.shadowRoot.activeElement && el.shadowRoot.activeElement !== el) { el = el.shadowRoot.activeElement; continue; }
+      const fd = el.tagName === 'IFRAME' ? ownedFrameDoc(el) : null;
+      if (fd && fd.activeElement && fd.activeElement !== fd.body) { el = fd.activeElement; continue; }
+      break;
+    }
+    const kdoc = el.ownerDocument || document;
     { const g = moneyRefusal(keyTarget(el, key), 'fast_key_press ' + key); if (g) return g; }
     const urlBefore = location.href;
     const opts = keyInit(key);
@@ -3105,7 +3137,7 @@ async function runPageAction(action, args) {
     if (notCancelled && textField && (key === 'Backspace' || key === 'Delete')) {
       const len = () => (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? String(el.value || '').length : (el.textContent || '').length);
       const before = len();
-      try { document.execCommand(key === 'Backspace' ? 'delete' : 'forwardDelete'); } catch {}
+      try { kdoc.execCommand(key === 'Backspace' ? 'delete' : 'forwardDelete'); } catch {}
       edited = len() !== before;
     }
     el.dispatchEvent(new KeyboardEvent('keyup', opts));

@@ -309,21 +309,30 @@ function frameProbe(needle, maxKids) {
   for (let i = 0; i < els.length; i++) {
     if ((i & 127) === 127 && Date.now() - t0 > 30) break;
     const el = els[i];
+    // A frame the page writes itself (no src, about:, srcdoc: Amazon's apx-secure-iframe, fb#49)
+    // whose document this one can reach is read by page.js here (ownedFrameDoc), so it is not a
+    // kid. One it cannot reach (sandboxed: an opaque origin) is, under the URL the browser gives
+    // it, so it is matched to its frame id and read like a cross-origin frame.
+    const raw = (el.getAttribute('src') || '').trim();
+    const written = el.hasAttribute('srcdoc') || !raw || /^about:/i.test(raw);
     let src = '';
-    try { src = new URL(el.getAttribute('src') || '', location.href).href; } catch {}
-    if (!/^https?:/.test(src)) continue;
+    if (written) {
+      let doc = null;
+      try { doc = el.contentDocument; } catch {}
+      if (doc) continue;
+      src = el.hasAttribute('srcdoc') ? 'about:srcdoc' : 'about:blank';
+    } else {
+      try { src = new URL(raw, location.href).href; } catch {}
+      if (!/^https?:/.test(src)) continue;
+    }
     const r = el.getBoundingClientRect();
     if (!(r.width >= 10 && r.height >= 10)) continue;
     try { const cs = getComputedStyle(el); if (cs.visibility === 'hidden' || cs.display === 'none') continue; } catch {}
     const inView = r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
     let origin = '';
-    try { origin = new URL(src).origin; } catch {}
-    // only an element that names a real src: a srcdoc / src-less frame is the
-    // top page.js's own to read (an empty src resolves to the page URL above)
+    try { origin = written ? location.origin : new URL(src).origin; } catch {}
     let idx = -1;
-    if (el.getAttribute('src') && !el.hasAttribute('srcdoc')) {
-      try { idx = slot.has(el.contentWindow) ? slot.get(el.contentWindow) : -1; } catch {}
-    }
+    try { idx = slot.has(el.contentWindow) ? slot.get(el.contentWindow) : -1; } catch {}
     kids.push({ src, origin, idx, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height),
       cx: r.left + (el.clientLeft || 0), cy: r.top + (el.clientTop || 0), inView });
   }
@@ -613,6 +622,16 @@ export async function inNamedFrame(ctx, action, args, named) {
   }
   const { frame, ...rest } = args;
   return inFrame(hits[0], await ctx.run(hits[0].frameId, action, { ...rest, idPrefix: `f${hits[0].frameId}:` }));
+}
+
+// fast_key_press: keys go to the focused element, in the frame that holds it (fb#49: focus in
+// Amazon's card form, inside www.amazon.com's frame, left the top document's focus on the
+// <iframe>, so the keys never reached the field). `frameId` comes from input.js focusedFrame.
+export async function keyPressInFocus(ctx, args, frameId) {
+  if (!frameId) return ctx.run(0, 'fast_key_press', args);
+  const { targets } = await frameTargets(ctx);
+  const t = targets.find((x) => x.frameId === frameId) || { frameId, origin: '', ox: 0, oy: 0 };
+  return inFrame(t, await ctx.run(frameId, 'fast_key_press', { ...args, idPrefix: `f${frameId}:` }));
 }
 
 // fast_click / fast_fill / fast_select_option, frame-aware. With no visible
