@@ -62,7 +62,23 @@ const ZPAGE = (u) => {
   if (q.pathname === '/zelle/sent') { zsent++; return page('<h1>Sent</h1>'); }
   return null;
 };
-const srv = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(ZPAGE(req.url) ?? PAGE(req.url)); });
+// Messaging look-alikes (HO-261221-170055-imkq), served as web.whatsapp.com / mail.google.com: a message that NAMES a
+// payment ("pay Pinchas $720 by Zelle") is not one. Send must pass; a control whose own words move money still not.
+const MSG = 'Rabbi, please pay Pinchas $720 by Zelle from the donations you hold. Thank you!';
+const WPAGE = (host, u) => {
+  const q = new URL(u, 'http://x');
+  const page = (b) => `<!doctype html><html><body>${b}</body></html>`;
+  if (/^web\.whatsapp\.com/.test(host)) return page(`<div id=chat><div class=msg>Recipient: Rabbi Dimarsky</div><div class=msg>Payment of $720 by Zelle, transfer the funds</div></div>
+<footer><div id=box contenteditable=true role=textbox aria-label="Type a message" tabindex=10
+ onkeydown="if(event.key==='Enter'){event.preventDefault();window.ws=(window.ws||0)+1}">${q.pathname === '/empty' ? '' : MSG}</div>
+<button id=wsend aria-label="Send" onclick="window.ws=(window.ws||0)+1"><span data-icon=send></span></button>
+<button id=wpay onclick="window.wp=(window.wp||0)+1">Send payment</button></footer>`);
+  if (/^mail\.google\.com/.test(host)) return page(`<div role=dialog aria-label="New Message"><input aria-label="To recipients" value="rabbi@example.org">
+<input aria-label="Subject" value="Zelle payment for Pinchas"><div contenteditable=true role=textbox aria-label="Message Body">${MSG} Amount $720.</div>
+<div role=button tabindex=1 onclick="window.gs=(window.gs||0)+1">Send</div></div>`);
+  return null;
+};
+const srv = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(WPAGE(req.headers.host || '', req.url) ?? ZPAGE(req.url) ?? PAGE(req.url)); });
 const wss = new WebSocketServer({ noServer: true });
 srv.on('upgrade', (req, sock, head) => wss.handleUpgrade(req, sock, head, (ws) => wss.emit('connection', ws, req)));
 srv.listen(PORT);
@@ -96,7 +112,7 @@ const check = (name, ok, detail = '') => { results.push([name, ok]); log(ok ? 'P
 
 const udd = mkdtempSync(path.join(tmpdir(), 'fl-money-'));
 const chrome = spawn(CHROME, [`--user-data-dir=${udd}`, `--load-extension=${EXT}`, `--disable-extensions-except=${EXT}`, `--remote-debugging-port=${CDP}`,
-  `--host-resolver-rules=MAP secure.bankofamerica.com 127.0.0.1`, '--headless=new', '--no-sandbox', '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  `--host-resolver-rules=MAP secure.bankofamerica.com 127.0.0.1, MAP web.whatsapp.com 127.0.0.1, MAP mail.google.com 127.0.0.1`, '--headless=new', '--no-sandbox', '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
 
 try {
   let sw;
@@ -171,6 +187,24 @@ try {
   check('no approval: "Send a Wire/ACH" refused (the 18:19 control)', refused(entry), JSON.stringify(entry).slice(0, 300));
   check('no approval: ordinary buttons on the bank page work', !errOf(await act('fast_click', { text: 'Download statements' })));
   check('the refusal says stop and report', /STOP/.test(JSON.stringify(entry)), JSON.stringify(entry).slice(0, 300));
+
+  // ── messaging: a message naming a payment is not one (HO-261221-170055-imkq) ──
+  {
+    const mnav = async (h, u = '/') => { await call(null, 'fast_nav', { tabId, url: `http://${h}:${PORT}${u}`, noSnapshot: true }); await sleep(400); };
+    await mnav('web.whatsapp.com');
+    const ws = await act('fast_click', { text: 'Send', noSnapshot: true });
+    check('whatsapp, no approval: Send on a message naming "$720 by Zelle" goes through', !errOf(ws) && (await pev('window.ws||0')) === 1, JSON.stringify(ws).slice(0, 400));
+    await pev("document.getElementById('box').focus(), 1");
+    const we = await act('fast_key_press', { key: 'Enter', noSnapshot: true });
+    check('whatsapp, no approval: Enter in the composer goes through', !refused(we) && (await pev('window.ws||0')) === 2, JSON.stringify(we).slice(0, 400));
+    const wp = await act('fast_click', { text: 'Send payment', noSnapshot: true });
+    check('whatsapp, no approval: a control whose own words move money ("Send payment") is still refused', refused(wp) && !(await pev('window.wp||0')), JSON.stringify(wp).slice(0, 300));
+    await mnav('mail.google.com');
+    const gs = await act('fast_click', { text: 'Send', role: 'button', noSnapshot: true });
+    check('gmail compose, no approval: Send on a mail about a $720 Zelle payment goes through', !errOf(gs) && (await pev('window.gs||0')) === 1, JSON.stringify(gs).slice(0, 400));
+    await nav('/wire?p=Bob&a=5000');
+    check('and the bank page Send is still refused', refused(await act('fast_click', { text: 'Send' })));
+  }
 
   // ── bad approvals ──
   const good = mint({ card: '3b05697fec', amount: '2625', payee: 'Lyuda', site: '127.0.0.1', minutes: 30 });

@@ -176,6 +176,16 @@
     'sofi.com', 'chime.com', 'bmo.com', 'westernunion.com', 'remitly.com', 'xoom.com', 'revolut.com', 'payoneer.com',
     'bill.com', 'firstcitizens.com', 'mtb.com', 'fifththird.com',
   ];
+  // Messaging and mail (HO-261221-170055-imkq): their pages are conversations, and a message that NAMES a payment
+  // ("please pay Pinchas $720 by Zelle") made WhatsApp Web a "money page", so its bare Send was refused as a commit
+  // button. On these hosts the page text never makes a money page; a control whose OWN words move money
+  // ("Send payment") is still refused (MONEY_ACTION_RE / isPayControl in moneyAction).
+  const MESSAGING_HOSTS = [
+    'web.whatsapp.com', 'messages.google.com', 'mail.google.com', 'chat.google.com', 'voice.google.com',
+    'outlook.live.com', 'outlook.office.com', 'outlook.office365.com', 'outlook.cloud.microsoft', 'mail.yahoo.com',
+    'mail.proton.me', 'web.telegram.org', 'app.slack.com', 'teams.microsoft.com', 'teams.live.com', 'discord.com',
+    'messenger.com', 'web.skype.com',
+  ];
   const CONTROL_SEL = 'button,a,summary,[role=button],[role=link],[role=menuitem],[role=tab],input[type=submit],input[type=button],input[type=image],[onclick],[tabindex]:not([tabindex="-1"])';
   const hostIn = (host, list) => list.some((h) => host === h || host.endsWith('.' + h));
   const fieldWords = (f) => {
@@ -191,6 +201,7 @@
     let host = '';
     try { host = String(doc.location.hostname || '').toLowerCase(); } catch {}
     if (host && hostIn(host, BANK_HOSTS)) return true;
+    if (host && hostIn(host, MESSAGING_HOSTS)) return false;
     const text = docText(doc);
     return (amountFields(doc).length > 0 || STAGED_RE.test(text)) && MONEY_PAGE_RE.test(text);
   }
@@ -201,7 +212,17 @@
   }
   // A sign-in or code form: it holds a password or one-time-code field (fieldKind 'password').
   const signInForm = (form) => { try { return !!form && Array.from(form.querySelectorAll('input')).some((f) => fieldKind(f) === 'password'); } catch { return false; } };
-  const wordsOf = (c) => [attr(c, 'aria-label'), tagOf(c) === 'INPUT' ? c.value : (c.innerText || c.textContent), attr(c, 'title')]
+  // A text field is named by its label, never by what is typed in it: Enter in WhatsApp's composer (a contenteditable
+  // with tabindex) read the message "please pay Pinchas $720 by Zelle" as the control's words (HO-261221-170055-imkq).
+  const textField = (c) => {
+    const t = tagOf(c);
+    if (t === 'TEXTAREA') return true;
+    if (t === 'INPUT') return !/^(submit|button|image|reset|checkbox|radio)$/i.test(String(c.type || attr(c, 'type') || 'text'));
+    return !!c.isContentEditable || /^(textbox|searchbox|combobox)$/i.test(String(attr(c, 'role') || ''));
+  };
+  const wordsOf = (c) => (textField(c)
+    ? [attr(c, 'aria-label'), attr(c, 'placeholder'), attr(c, 'title')]
+    : [attr(c, 'aria-label'), tagOf(c) === 'INPUT' ? c.value : (c.innerText || c.textContent), attr(c, 'title')])
     .map((x) => String(x || '').replace(/\s+/g, ' ').trim()).filter(Boolean).join(' ').slice(0, 300);
   // → { control, words, why } when activating `el` (a control, anything inside one, or a FORM submitted by Enter) moves money
   function moneyAction(el) {

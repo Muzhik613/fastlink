@@ -11,6 +11,12 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-21 — extension 0.4.82: a message that names a payment is not one (money guard, HO-261221-170055-imkq)
+- **What:** at 16:58 on mac (WhatsApp Web) the money guard refused Send on an approved text asking Rabbi Dimarsky to pay Pinchas $720 by Zelle: the chat text ("pay … $720", "Zelle") made web.whatsapp.com a "money page", so its bare "Send" counted as a commit button. `cardMask.js`:
+  - `MESSAGING_HOSTS` (WhatsApp Web, Google Messages / Gmail / Chat / Voice, Outlook, Yahoo / Proton mail, Telegram, Slack, Teams, Discord, Messenger, Skype): the page text never makes a money page there. A control whose OWN words move money ("Send payment") or a pay / place-order control is still refused on them.
+  - `wordsOf`: a text field (input, textarea, contenteditable, role=textbox) is named by its label, never by what is typed in it: Enter in the composer read the message itself as the control's words.
+- **Verified:** e2e-money 56/56 (new: WhatsApp-like Send and Enter on that message pass; "Send payment" there is refused; a Gmail-like compose Send on a "$720 Zelle" mail passes; the bank Send right after is still refused; every earlier bank / Zelle / approval case unchanged), unit 142/142, e2e-paygate 15/15, e2e-cardmask 29/29.
+
 ## 2026-12-21 — extension 0.4.81: frames the page writes itself are read, filled and typed into (HO-261221-161502-as9f)
 - **What:** fb#49, Amazon "Add a credit or debit card" (wallet and checkout) opens its form in `iframe.apx-secure-iframe`, a frame written by script (no src), inside the www.amazon.com frame. fast_snapshot never listed its fields, so fast_fill / fast_click could not reach them, and fast_key_press went to the `<iframe>` element.
   - `page.js`: such a frame's document is now observed like a shadow root (0.4.79), and a frame whose document was swapped (srcdoc loading, a late write) is walked again at the next read (`descendFrame`, `frameDocs`, `catchUpShadows`). Before, the walk read the frame once, empty, and nothing watched it.
