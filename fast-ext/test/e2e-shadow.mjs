@@ -51,7 +51,13 @@ window.goLate = () => { document.getElementById('app').innerHTML = '<h1>Confirm 
   setTimeout(() => customElements.define('mds-late-item', class extends MdsListItem {}), 400); };
 window.rerender = () => { const r = document.getElementById('OTP_SMS').shadowRoot; r.innerHTML = '<a href="#" style="display:block;padding:12px;width:300px">Call me instead</a>'; };
 </script></body></html>`;
-const srv = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(CAAS); });
+// /framed: the sign-in lives in a same-origin frame (filled with frame:"logonbox"), the identity step is
+// then drawn in the top page and the frame is left empty.
+const FRAMED = CAAS.replace('<div id=app><h2>Sign in</h2><label>Username <input id=u></label><button id=signin>Sign in</button></div>',
+  '<div id=app><iframe id=lb src="/logonbox" style="width:420px;height:200px;border:0"></iframe></div>')
+  .replace("window.go = () => { document.getElementById('app').innerHTML =", "window.go = () => { document.getElementById('lb').contentDocument.body.innerHTML = ''; document.getElementById('app').insertAdjacentHTML('beforeend', ").replace(`</mds-button>'; };`, `</mds-button>'); };`);
+const LOGON = '<!doctype html><body><h2>Sign in</h2><label>Username <input id=u></label><button>Sign in</button></body>';
+const srv = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(req.url.startsWith('/logonbox') ? LOGON : req.url.startsWith('/framed') ? FRAMED : CAAS); });
 const wss = new WebSocketServer({ noServer: true });
 srv.on('upgrade', (req, sock, head) => wss.handleUpgrade(req, sock, head, (ws) => wss.emit('connection', ws, req)));
 srv.listen(PORT);
@@ -150,6 +156,19 @@ try {
     await sleep(800);
     const snap = await call('fast_snapshot', { tabId: t.tabId });
     check('late: a component that upgrades after it was indexed is read', /Get a text/.test(labels(snap)), labels(snap));
+  }
+  {
+    const t = await call('fast_tab', { url: `http://127.0.0.1:${PORT}/framed?fr`, noSnapshot: true, background: false });
+    const s = await pageSess('framed?fr');
+    await sleep(800);
+    const f0 = await call('fast_snapshot', { tabId: t.tabId, frame: 'logonbox' });
+    check('framed: the sign-in frame is read with frame:"logonbox"', /Sign in/.test(labels(f0)), JSON.stringify(f0).slice(0, 300));
+    await ev('go()', s);
+    await sleep(600);
+    const f1 = await call('fast_snapshot', { tabId: t.tabId, frame: 'logonbox' });
+    check('framed: the now-empty frame read says the controls are in the page itself', /Get a text/.test(f1.hint || '') && /without frame/.test(f1.hint || ''), JSON.stringify(f1).slice(0, 500));
+    const all = await call('fast_snapshot', { tabId: t.tabId });
+    check('framed: without frame, "Get a text" is listed', /Get a text/.test(labels(all)), labels(all));
   }
   await scenario('live', 0);
   await scenario('idle', Number(process.env.IDLE_MS || 16000));   // past page.js IDLE_MS (15 s): the observer was idle-suspended

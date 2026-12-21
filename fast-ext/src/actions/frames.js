@@ -536,7 +536,23 @@ const inFrame = (t, r) => {
 // frame read within REACH.snapMs. The frame notice then names only
 // the frames that could not be read. `args.frame` (URL substring) reads just that frame.
 export async function snapshotWithFrames(ctx, args) {
-  if (args && args.frame) return inNamedFrame(ctx, 'fast_snapshot', args);
+  if (args && args.frame) {
+    const r = await inNamedFrame(ctx, 'fast_snapshot', args);
+    // An empty frame read says where the controls are (fb#48 follow-up, HO-261221-145231-za3a:
+    // Chase's sign-in was filled with frame:…, then "Confirm your identity" was read with the
+    // same frame and came back count:0 while "Get a text" was on screen).
+    if (r && !r.error && !(r.items && r.items.length)) {
+      const { frame, ...rest } = args;
+      const whole = await withTimeout(snapshotWithFrames(ctx, { ...rest, limit: 8 }), REACH.snapMs);
+      if (whole && !whole.error) {
+        const elsewhere = [];
+        if (whole.items && whole.items.length) elsewhere.push(`the page itself has ${whole.count ?? whole.items.length} (${whole.items.slice(0, 4).map((i) => JSON.stringify(String(i.text || i.label || i.tag).slice(0, 40))).join(', ')})`);
+        for (const f of whole.frames || []) if (f.items && f.items.length && !(r.inFrame && f.frameId === r.inFrame.frameId)) elsewhere.push(`frame ${f.frame} (f${f.frameId}) has ${f.count ?? f.items.length}`);
+        if (elsewhere.length) r.hint = `frame:${JSON.stringify(String(frame))} has no controls now, but ${elsewhere.join('; ')}: call fast_snapshot without frame (the page moved out of that frame).`;
+      }
+    }
+    return r;
+  }
   const [top, kids] = await Promise.all([ctx.run(0, 'fast_snapshot', args), renderedFrames(ctx.tabId, 0)]);
   if (!top || top.error) return top;
   noteSeenFrames(ctx.tabId, kids.map((k) => k.src));
