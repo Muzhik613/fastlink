@@ -29,6 +29,23 @@ const unwrap = (p) => (p && typeof p === 'object' && 'error' in p ? p : (p?.resu
 const tooOld = (e) => /Unknown action: handoff_/.test(String(e || ''));
 const OLD_EXT = 'This browser runs a FastLink version without hand-off (needs 0.4.16 or newer). Reload the FastLink extension in that browser to update, then retry.';
 const MAX_DRAG_POINTS = 100;
+// The clock runs for the PERSON, not from creation (HO-261221-135910-zqvg: Papa opened a 10-min link
+// 9 min after it was made and it died 48 s later, one tap in). Opening gives at least OPEN_GRACE_MS
+// more, each tap or drag at least ACT_GRACE_MS, never past HANDOFF_MAX_MIN from creation.
+const OPEN_GRACE_MS = 10 * 60000, ACT_GRACE_MS = 5 * 60000;
+function extend(rec, ms) {
+  const exp = Math.min(rec.created + HANDOFF_MAX_MIN * 60000, Math.max(rec.exp, Date.now() + ms));
+  const changed = exp !== rec.exp;
+  rec.exp = exp;
+  return changed;
+}
+// A coarse device class for the activity log (no user agent string is stored).
+function deviceClass(request) {
+  const ua = request.headers.get('user-agent') || '';
+  const os = /iPhone|iPad|iPod/.test(ua) ? 'ios' : /Android/.test(ua) ? 'android' : /Macintosh/.test(ua) ? 'mac' : /Windows/.test(ua) ? 'windows' : /Linux|CrOS/.test(ua) ? 'linux' : 'other';
+  const app = /EdgiOS|Edg\//.test(ua) ? 'edge' : /CriOS|Chrome\//.test(ua) ? 'chrome' : /FxiOS|Firefox\//.test(ua) ? 'firefox' : /FBAN|FBAV|Instagram|WhatsApp|Line\//.test(ua) ? 'inapp' : /Safari\//.test(ua) ? 'safari' : /AppleWebKit/.test(ua) ? 'webview' : 'other';
+  return `${os}_${app}`;
+}
 
 // In-memory per-handoff state (frames are never stored durably).
 function mem(relay, id) {
@@ -47,7 +64,7 @@ async function settleExpiry(relay, rec) {
     rec.status = 'expired';
     await saveRec(relay, rec);
     await endToken(relay, rec);
-    relay.audit('handoff_expired', {}, true, { name: rec.browser });
+    relay.audit('handoff_expired', { [rec.viewer ? `opened_taps_${Math.min(rec.taps, 9)}` : 'never_opened']: 1 }, true, { name: rec.browser });
   }
   return rec;
 }
@@ -131,7 +148,8 @@ export async function handoffCreate(relay, target, args, { origin, relayOrigin }
     created: now, exp: now + minutes * 60000, status: 'pending', taps: 0, viewer: null,
   };
   await saveRec(relay, rec);
-  await relay.env.OAUTH_KV.put(KV_PREFIX + key, JSON.stringify({ userId: relay.userId, id }), { expirationTtl: Math.max(60, minutes * 60 + 60) });
+  // the token lives as long as the link can (opening and acting extend it up to the cap)
+  await relay.env.OAUTH_KV.put(KV_PREFIX + key, JSON.stringify({ userId: relay.userId, id }), { expirationTtl: HANDOFF_MAX_MIN * 60 + 60 });
   const m = mem(relay, id);
   m.found = !!first.found;
   if (first.dataUrl && first.crop) setFrame(m, first);
@@ -208,7 +226,7 @@ export async function handleHandoffRoute(request, env) {
   fwd.searchParams.set('op', op);
   return stub.fetch(new Request(fwd, {
     method: request.method,
-    headers: { 'content-type': 'application/json', 'X-Handoff-Key': key, cookie: request.headers.get('cookie') || '', 'X-Fastlink-User-Id': String(entry.userId) },
+    headers: { 'content-type': 'application/json', 'X-Handoff-Key': key, cookie: request.headers.get('cookie') || '', 'X-Fastlink-User-Id': String(entry.userId), 'user-agent': request.headers.get('user-agent') || '' },
     body: request.method === 'POST' ? (await request.text()).slice(0, 8000) : undefined,
   }));
 }
@@ -229,10 +247,16 @@ export async function handoffRequest(relay, request) {
   if (!rec.viewer) {
     const v = b64url(crypto.getRandomValues(new Uint8Array(18)));
     rec.viewer = await sha256hex(v);
+    rec.opened = Date.now();
+    extend(rec, OPEN_GRACE_MS);
     await saveRec(relay, rec);
-    relay.audit('handoff_open', {}, true, { name: rec.browser });
-    setCookie = { 'set-cookie': `${cookieName(id)}=${v}; Path=/h/; Max-Age=${HANDOFF_MAX_MIN * 60}; Secure; HttpOnly; SameSite=Strict` };
+    relay.audit('handoff_open', { [deviceClass(request)]: 1 }, true, { name: rec.browser });
+    // Lax, not Strict: Safari can withhold a Strict cookie from a page reached from another app
+    // (Messages, WhatsApp), which would lock the person out of their own link.
+    setCookie = { 'set-cookie': `${cookieName(id)}=${v}; Path=/h/; Max-Age=${HANDOFF_MAX_MIN * 60}; Secure; HttpOnly; SameSite=Lax` };
   } else if (!cookie || (await sha256hex(cookie)) !== rec.viewer) {
+    // logged once per link, with the device, so "it never worked" can be told apart from "elsewhere"
+    if (!rec.refused) { rec.refused = 1; await saveRec(relay, rec); relay.audit('handoff_elsewhere', { [deviceClass(request)]: 1, [cookie ? 'other_cookie' : 'no_cookie']: 1 }, false, { name: rec.browser }); }
     return json({ status: 'elsewhere' }, 403);
   }
 
@@ -240,7 +264,7 @@ export async function handoffRequest(relay, request) {
   if (op === 'state') {
     kick(relay, rec);
     const live = !!m.frame && !m.err && (Date.now() - m.frame.at < LIVE_MS || (!!m.tapBusy && Date.now() - m.tapBusy < 15000));
-    return json({ status: 'pending', live, tapping: !!m.tapBusy, seq: m.frame && !m.frame.gone ? m.frame.seq : 0, found: !!m.found,
+    return json({ status: 'pending', live, tapping: !!m.tapBusy, left: Math.max(0, Math.round((rec.exp - Date.now()) / 1000)), seq: m.frame && !m.frame.gone ? m.frame.seq : 0, found: !!m.found,
       ...(m.siteChanged ? { why: 'The page moved to another site.' } : m.err ? { why: 'Reconnecting to the browser…' } : {}) }, 200, setCookie);
   }
   if (op === 'frame') {
@@ -280,6 +304,7 @@ export async function handoffRequest(relay, request) {
       const r = unwrap(await relay.callExtension(action, { tabId: rec.tabId, ...args, ...(rec.origin ? { expectOrigin: rec.origin } : {}) }, 15000, target));
       const ok = !r?.error;
       rec.taps += 1;
+      extend(rec, ACT_GRACE_MS);
       await saveRec(relay, rec);
       relay.audit(op === 'tap' ? 'handoff_tap' : 'handoff_drag', op === 'tap' ? args : { from: args.points[0], to: args.points[args.points.length - 1] }, ok, target);
       if (ok) return json({ ok: true });
@@ -342,13 +367,13 @@ const PAGE_HTML = `<!doctype html>
 <script nonce="__NONCE__">
 const base = location.pathname.replace(/\\/$/, '');
 const img = document.getElementById('img'), wrap = document.getElementById('wrap'), st = document.getElementById('st'), doneBtn = document.getElementById('done');
-let seq = 0, over = false, busy = false, lastOk = Date.now(), tapping = false;
+let seq = 0, over = false, busy = false, lastOk = Date.now(), tapping = false, left = 999;
 const ENDED = { done: 'Done, thank you.', expired: 'This link has expired.', ended: 'This check has ended.', elsewhere: 'This link is already open on another device.' };
 function end(s) { over = true; st.textContent = ENDED[s] || ENDED.ended; doneBtn.disabled = true; wrap.classList.remove('stale'); }
 function health(live, why) {
   wrap.classList.toggle('stale', !live);
   if (!live) document.getElementById('banner').textContent = why || 'Reconnecting…';
-  if (!over && !tapping) st.textContent = live ? 'Live' : 'Reconnecting…';
+  if (!over && !tapping) st.textContent = live ? 'Live' + (left < 120 ? ' · link ends in ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + ' (a tap gives more time)' : '') : 'Reconnecting…';
 }
 async function tick() {
   if (over || busy) return; busy = true;
@@ -358,6 +383,7 @@ async function tick() {
     clearTimeout(to);
     const s = await r.json(); lastOk = Date.now();
     if (s.status !== 'pending') return end(s.status);
+    if (typeof s.left === 'number') left = s.left;
     if (!s.seq) { document.getElementById('wait').textContent = s.found ? 'Loading the live view…' : 'Waiting for the check to appear…'; }
     health(s.live || (!s.seq && !s.why), s.why);
     if (s.seq && s.seq !== seq) {

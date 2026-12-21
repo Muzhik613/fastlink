@@ -114,6 +114,35 @@ test('an expired hand-off reports expired and its link stops working', async () 
   bot.stop();
 });
 
+// HO-261221-135910-zqvg: a 10-min link opened 9 min after it was made died 48 s later, one tap in.
+test('opening a link and each tap give the person more time, never past 30 min from creation; the cookie is Lax', async () => {
+  const { r, env, storage, bot } = await setup();
+  const { data } = await mcpCall(r, 'fast_handoff', { browser: 'b', tabId: 7, minutes: 10 });
+  const k = 'handoff:' + data.handoffId;
+  const rec0 = storage.m.get(k);
+  // made 9 min ago, 1 min left
+  storage.m.set(k, { ...rec0, created: Date.now() - 9 * 60000, exp: Date.now() + 60000 });
+  const s1 = await phone(env, data.url, 'state');
+  const sc = s1.headers.get('set-cookie');
+  assert.match(sc, /SameSite=Lax/);
+  const cookie = sc.split(';')[0];
+  const st = await s1.json();
+  assert.ok(st.left >= 9 * 60 && st.left <= 10 * 60, 'opening gives 10 min: ' + st.left);
+  // 28 min after creation, 1 min left: a tap gives 5 min, but only up to the 30-min cap
+  storage.m.set(k, { ...storage.m.get(k), created: Date.now() - 28 * 60000, exp: Date.now() + 60000 });
+  await phone(env, data.url, 'state', { cookie });
+  assert.deepEqual(await (await phone(env, data.url, 'tap', { method: 'POST', cookie, body: JSON.stringify({ fx: 0.5, fy: 0.5, seq: 1 }) })).json(), { ok: true });
+  const left = storage.m.get(k).exp - Date.now();
+  assert.ok(left > 110000 && left <= 120000, 'capped at 30 min from creation: ' + left);
+  const w = (await mcpCall(r, 'fast_handoff_wait', { handoffId: data.handoffId, waitSec: 0 })).data;
+  assert.equal(w.expiresAt, new Date(storage.m.get(k).exp).toISOString(), 'the agent sees the new end');
+  // a second device is refused, and that is logged once
+  assert.equal((await phone(env, data.url, 'state')).status, 403);
+  assert.equal((await phone(env, data.url, 'state')).status, 403);
+  assert.equal(storage.m.get(k).refused, 1);
+  bot.stop();
+});
+
 test('a browser without hand-off support gets a clear update message and no link', async () => {
   const { r, bot } = await setup((c) => (c.action === 'handoff_frame' ? { error: 'Unknown action: handoff_frame' } : null));
   const { data } = await mcpCall(r, 'fast_handoff', { browser: 'b', tabId: 7 });
