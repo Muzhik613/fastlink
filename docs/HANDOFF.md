@@ -35,11 +35,15 @@ phone, where the user solves it, and FastLink passes their taps through.
 
 - **One device:** the first device that opens the page owns the link; any other gets "already
   open on another device". A chat app's link preview doesn't claim it.
-- **Time:** 30 minutes at most. The link ends at Done or expiry.
+- **Time:** `minutes` counts from creation, but the clock runs for the person: opening the link gives at
+  least 10 more minutes, each tap or drag at least 5, never past 30 minutes from creation. Under 2
+  minutes left, the page says so. The link ends at Done or expiry.
 - **Scope:** only the tab it was made for, and only while that tab is on the same site.
 - **Taps and drags:** only inside the shown region (every point of a drag).
 - **Token:** 32 random bytes; the relay stores only its SHA-256.
-- **Log:** open, each tap (coordinates), Done and expiry go to the activity log.
+- **Log:** open (with a device class such as `ios_safari`), each tap/drag, Done and expiry (opened or
+  never, taps) go to the activity log, and so does the first refusal of a second device
+  (`handoff_elsewhere`).
 - **Browsers:** needs FastLink 0.4.16+. Not available on locked secure browsers (Aliya).
 
 ## Code
