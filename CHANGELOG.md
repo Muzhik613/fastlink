@@ -16,6 +16,7 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
   - `MESSAGING_HOSTS` (WhatsApp Web, Google Messages / Gmail / Chat / Voice, Outlook, Yahoo / Proton mail, Telegram, Slack, Teams, Discord, Messenger, Skype): the page text never makes a money page there. A control whose OWN words move money ("Send payment") or a pay / place-order control is still refused on them.
   - `wordsOf`: a text field (input, textarea, contenteditable, role=textbox) is named by its label, never by what is typed in it: Enter in the composer read the message itself as the control's words.
 - **Verified:** e2e-money 56/56 (new: WhatsApp-like Send and Enter on that message pass; "Send payment" there is refused; a Gmail-like compose Send on a "$720 Zelle" mail passes; the bank Send right after is still refused; every earlier bank / Zelle / approval case unchanged), unit 142/142, e2e-paygate 15/15, e2e-cardmask 29/29.
+- **Live:** feed 0.4.82 (relay ee8c4cda, rollback 609dd328, tag relay-rollback-609dd328-pre-0.4.82); mac + mac-2 0.4.82-operator (evaluate on) ~17:07 CT; hvm-boss, hvm-ytx, svm-ytx updated.
 
 ## 2026-12-21 — extension 0.4.81: frames the page writes itself are read, filled and typed into (HO-261221-161502-as9f)
 - **What:** fb#49, Amazon "Add a credit or debit card" (wallet and checkout) opens its form in `iframe.apx-secure-iframe`, a frame written by script (no src), inside the www.amazon.com frame. fast_snapshot never listed its fields, so fast_fill / fast_click could not reach them, and fast_key_press went to the `<iframe>` element.
