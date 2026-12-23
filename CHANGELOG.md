@@ -19,6 +19,8 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **Why:** a password given as fast_fill's `value` is written into that session's transcript (Papa's Mac, MyChart, 12-23).
 - **Not the macOS Keychain:** it can raise a password prompt on the user's screen. The store is two 0600 files the helper owns, on every OS.
 - **Verified:** new `e2e-secretref.mjs` 18/18 (normal and operator build: right site, wrong site, wrong field, cross-origin frame with a spying parent page, replay, revealed field, page echo, captured login request); helper 35/35 + Python, extension 146/146, relay 134/134; e2e-money 56/56, cardmask 29/29, blankframe 30/30, watch 37/37, paygate 15/15, shadow 12/12, leave 10/10, secrets 5/5, iframe 30/31 (`/nx`, stale since 0.4.74). Relay tests' `tick` is now a timer: 200 setImmediate turns ran out on a busy machine.
+- **Live:** relay + feed 0.4.83 (relay e388e351, rollback ee8c4cda, tag relay-rollback-ee8c4cda-pre-0.4.83); hvm-ytx and svm-ytx 0.4.83, checked there with a dummy secret on a public test login (filled, also as a batch step; wrong site and wrong field refused). mac + mac-2 and their helper: installed by alex-mac (boss: we don't touch that Mac for this one).
+- **Not tested on a Mac.** No prompt is possible by construction: `secrets.js` uses only files and Node's own crypto, and starts no other program.
 
 ## 2026-12-21 — extension 0.4.82: a message that names a payment is not one (money guard, HO-261221-170055-imkq)
 - **What:** at 16:58 on mac (WhatsApp Web) the money guard refused Send on an approved text asking Rabbi Dimarsky to pay Pinchas $720 by Zelle: the chat text ("pay … $720", "Zelle") made web.whatsapp.com a "money page", so its bare "Send" counted as a commit button. `cardMask.js`:
