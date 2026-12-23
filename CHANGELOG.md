@@ -13,6 +13,7 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 
 ## 2026-12-23 — relay: a secretRef from an old helper is refused by name (HO-261223-100051-jmy5, HO-261223-100102-tkxw)
 - **What:** `fastlink-relay/src/mcp.js` refuses any call whose args (fields and batch steps too) still hold `secretRef`, with code `secret_ref_old_helper` and "/mcp reconnect". Nothing reaches the browser.
+- **Verified / live:** relay tests 135/135; the real 2.0.6 helper against the live relay gets the refusal 3/3. Relay b19fc62c (rollback e388e351, tag relay-rollback-e388e351-pre-secretref-guard). 0.4.83 + helper 2.0.8 are on Papa's Mac: dummy fill passed, wrong site refused, no password prompt (alex-mac, 10:00).
 - **Why:** a Claude session keeps the helper it started with; before 2.0.7 that helper passed secretRef along and the page answered only "no value provided" (Papa's Mac).
 
 ## 2026-12-23 — helper 2.0.8: the relay cannot choose whose key a secret is encrypted to (HO-261223-093858-pyvy)
