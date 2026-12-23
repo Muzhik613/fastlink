@@ -9,7 +9,7 @@ fast_fill {fields: {"Username": {secretRef: "mychart/user"}, "Password": {secret
 fast_batch {actions: [{name: "fast_fill", args: {match: "Password", secretRef: "mychart"}}, …]}
 ```
 
-The result reads `{verified: true, value: "filled, 14 chars", …}`. Needs extension 0.4.83, helper 2.0.7 and the
+The result reads `{verified: true, value: "filled, 14 chars", …}`. Needs extension 0.4.83, helper 2.0.8 and the
 relay that ships with them. Works through the helper (Claude Code) and `call.js` scripts; not from Python
 (`fastlink_call.py` refuses it), the claude.ai connector, or a sealed secure browser.
 
@@ -57,5 +57,6 @@ keychain**, on purpose: the macOS one can raise a password prompt on the user's 
 - **Page JavaScript** (`fast_evaluate`, operator build): exact copies are masked, altered ones (reversed, split) are not.
 - **This machine's user** can decrypt the store; so can any program running as them. It protects transcripts and
   against other sites, not against someone on the machine.
-- **First use of a browser** trusts the key the relay passes on; later uses check it.
+- **First use of a browser** trusts the key the relay passes on, and only in a call that names the browser
+  (`browser:"mac"`, or one pinned with `fast_profile`); later uses check it. A different browser answering is refused.
 - The value is set without key presses. A site that refuses that needs the user (`fast_handoff`), not `fast_type`.

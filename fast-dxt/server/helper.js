@@ -19,7 +19,7 @@ import { recordSpent } from './money-approve.js';
 import { withSecrets, SECRET_KEY_TOOL } from './secrets.js';
 import { log } from './log.js';
 
-export const HELPER_VERSION = '2.0.7';
+export const HELPER_VERSION = '2.0.8';
 // the relay's notification that ends this session (fastlink-relay src/mcp.js)
 export const SESSION_END_METHOD = 'notifications/fastlink/session_end';
 export const CLIENT_NAME = `fastlink-helper@${hostname()}`;

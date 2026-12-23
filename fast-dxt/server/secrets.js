@@ -113,9 +113,14 @@ async function getSecret(name) {
 }
 
 // ── to the browser ──────────────────────────────────────────────────────────
-// The first key a browser shows is remembered; another one later is refused.
-function checkBrowserKey(browser, key) {
+// The first key a browser shows is remembered; another one later is refused. The relay reports who answered, so
+// that name is not trusted: it must be the browser the call named, and an unnamed call (`asked` null) may only
+// reach a browser whose key is already remembered. Else a relay could pick a new name to get a new key accepted.
+function checkBrowserKey(browser, key, asked) {
+  if (!BROWSER_RE.test(browser)) throw new Error('the relay reported a bad browser name. Nothing was filled');
+  if (asked != null && String(asked).trim().toLowerCase() !== browser) throw new Error(`browser "${browser}" answered instead of "${asked}". Nothing was filled`);
   const pins = readJson(pinPath());
+  if (asked == null && !Object.hasOwn(pins, browser)) throw new Error(`first secret fill in browser "${browser}": name it in the call (browser:"${browser}"). Nothing was filled`);
   if (!Object.hasOwn(pins, browser)) { pins[browser] = key; writePrivate(pinPath(), JSON.stringify(pins, null, 2) + '\n'); return; }
   if (pins[browser] !== key) throw new Error(`browser "${browser}" shows a different secret key than before, so no secret is sent to it. If its FastLink was reinstalled, a person runs: node <fast-dxt>/server/index.js secret trust ${browser}`);
 }
@@ -158,9 +163,10 @@ function fillSpecs(name, args, out = []) {
 /**
  * Replace every secretRef in a call with the secret encrypted to the browser that will run it.
  * @param {(args: object) => Promise<{body: any, browser: string|null}>} ask  calls fast_secret_key with this call's routing
+ * @param {string|null} [asked]  the browser this call names (none: null)
  * @returns the args to send (a copy; `args` itself when there is no ref). Throws, with nothing sent, on any problem.
  */
-export async function withSecrets(name, args, ask) {
+export async function withSecrets(name, args, ask, asked = args?.browser ?? null) {
   if (!mentionsRef(args)) return args;
   const out = structuredClone(args);
   const specs = fillSpecs(name, out);
@@ -177,7 +183,7 @@ export async function withSecrets(name, args, ask) {
     throw new Error(/^Unknown (?:action|FastLink tool)/.test(why) ? 'that browser\'s FastLink is too old for secretRef: update it (fast_update), then retry. Nothing was sent' : `the browser gave no secret key: ${why}. Nothing was filled`);
   }
   if (!browser) throw new Error('the relay did not say which browser answered; name it with `browser`. Nothing was filled');
-  checkBrowserKey(browser, body.key);
+  checkBrowserKey(browser, body.key, asked);
   for (let i = 0; i < specs.length; i++) specs[i].secret = await sealSecret(secrets[i], body.key, body.challenges[i]);
   // the fill must reach the browser the secret was encrypted to
   delete out.lastBrowser;

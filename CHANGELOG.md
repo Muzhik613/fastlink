@@ -11,6 +11,10 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-23 — helper 2.0.8: the relay cannot choose whose key a secret is encrypted to (HO-261223-093858-pyvy)
+- **What:** `secrets.js` `checkBrowserKey` trusted the browser name in the relay's answer, so a compromised relay could answer under a new name and have its own key accepted. Now the answering browser must be the one the call names; an unnamed call works only with a browser whose key is already remembered, so the FIRST secret fill in a browser names it.
+- **Why:** security review of 0.4.83. Helper only: no extension or relay change.
+
 ## 2026-12-23 — extension 0.4.83, helper 2.0.7, relay: fast_fill fills a stored password by name (HO-261223-093858-pyvy, HO-261223-093920-25k4)
 - **What:** `fast_fill {match, secretRef:"mychart"}` (also per field and as a fast_batch step). The helper looks the name up on its own machine, encrypts the value to the browser's key, and the extension fills it. The relay forwards ciphertext; results say "filled, N chars". Full description and limits: `docs/SECRET-FILL.md`.
   - helper: `server/secrets.js` (store, seal), `index.js secret set|list|rm|trust`, `secretRef` in fast_fill's schema; `call.js` takes it too, `fastlink_call.py` refuses it.

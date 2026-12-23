@@ -136,7 +136,7 @@ export async function connect({ browser = null, client = 'script', timeoutMs = D
         if (keys) throw new Error('secretRef is not available on a secure (sealed) browser');
         const { body, served } = await send(SECRET_KEY_TOOL, { ...a, ...(target ? { browser: target } : {}) }, ms);
         return { body, browser: served };
-      });
+      }, target ?? null);
     } catch (e) { return { error: e.message, browser: null }; }
     if (keys) return sealedCall(name, args, ms, target, keys);
     const a = browser && args.browser == null ? { ...args, browser } : args;

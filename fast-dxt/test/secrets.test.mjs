@@ -71,7 +71,7 @@ test('refused: value as an argument, http site, no site, empty value, bad kind',
 
 const ask = async (a) => ({ body: await box.issue(a), browser: 'mac' });
 test('single, fields and nested batch refs seal to the browser and open there', async () => {
-  const one = await S.withSecrets('fast_fill', { match: 'Password', secretRef: 'mychart', lastBrowser: 'x' }, ask);
+  const one = await S.withSecrets('fast_fill', { match: 'Password', secretRef: 'mychart', browser: 'mac', lastBrowser: 'x' }, ask);
   assert.equal(one.browser, 'mac'); assert.ok(!('lastBrowser' in one) && !('secretRef' in one));
   assert.deepEqual(await box.open(one.secret), { value: PW, kind: 'password', origins: [SITE] });
   await assert.rejects(box.open(one.secret), /already used/);
@@ -80,6 +80,17 @@ test('single, fields and nested batch refs seal to the browser and open there', 
   assert.equal((await box.open(b.actions[0].args.fields.Password.secret)).value, PW);
   assert.equal((await box.open(b.actions[1].then[0].args.secret)).value, PW);
   assert.equal(args.actions[0].args.fields.Password.secretRef, 'mychart', 'the caller\'s args are untouched');
+});
+
+test('the relay cannot choose whose key is used: another or an unknown browser answering is refused', async () => {
+  const as = (browser) => async (a) => ({ body: await memBox().issue(a), browser });
+  const call = (extra) => ({ match: 'p', secretRef: 'mychart', ...extra });
+  await assert.rejects(S.withSecrets('fast_fill', call({ browser: 'mac' }), as('mac-9')), /"mac-9" answered instead of "mac"/);
+  await assert.rejects(S.withSecrets('fast_fill', call(), as('mac-9')), /name it in the call/);
+  await assert.rejects(S.withSecrets('fast_fill', call(), as('__proto__')), /bad browser name/);
+  await assert.rejects(S.withSecrets('fast_fill', call(), as('mac')), /different secret key/);
+  const pins = JSON.parse(readFileSync(join(dir, 'browser-keys.json'), 'utf8'));
+  assert.deepEqual(Object.keys(pins), ['mac']);
 });
 
 test('refs anywhere else are refused before anything is sent', async () => {
@@ -120,7 +131,7 @@ test('through a real helper: the relay sees ciphertext only; a changed browser k
   const waits = new Map(); let n = 0;
   createInterface({ input: p.stdout }).on('line', (l) => { const m = JSON.parse(l); waits.get(m.id)?.(m.result); });
   const rpc = (method, params) => new Promise((r) => { waits.set(++n, r); p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: n, method, params }) + '\n'); });
-  const fill = () => rpc('tools/call', { name: 'fast_fill', arguments: { match: 'Password', secretRef: 'mychart' } });
+  const fill = () => rpc('tools/call', { name: 'fast_fill', arguments: { browser: 'mac', match: 'Password', secretRef: 'mychart' } });
   try {
     const { tools } = await rpc('tools/list', {});
     const props = tools.find((t) => t.name === 'fast_fill').inputSchema.properties;
