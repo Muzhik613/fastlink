@@ -36,6 +36,7 @@ keychain**, on purpose: the macOS one can raise a password prompt on the user's 
 | Check | Where |
 |---|---|
 | `secretRef` anywhere but `fast_fill` (e.g. `fast_type`), or beside `value` / `append` | helper, before anything is sent |
+| A call that still carries `secretRef` (a session on a helper older than 2.0.7, claude.ai, Grok): `secret_ref_old_helper`, "/mcp reconnect" | relay, before any browser is asked |
 | The document holding the field is not on one of the secret's origins | extension, before the page gets the value; the fill is pinned to that document (`documentId`) |
 | `password` into anything but `type=password`; `username` / `otp` into a field not named like one; any card field | page.js `fillSecret` |
 | The same encrypted secret a second time, or after 5 minutes | extension (`secretBox.js`, single-use challenge) |

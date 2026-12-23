@@ -203,3 +203,18 @@ test('fast_secret_key reaches the named browser, is not listed, and is no batch 
   assert.match(JSON.stringify(batch.data), /not allowed as a batch step/);
   assert.equal(a.sent.length, 0);
 });
+
+test('a secretRef that reaches the relay (old helper) is refused loudly, nothing sent', async () => {
+  const { a, b, devices, sockets } = twoBrowsers();
+  const { r } = await makeRelay({ devices, sockets });
+  for (const [name, args] of [
+    ['fast_fill', { match: 'Password', secretRef: 'mychart' }],
+    ['fast_fill', { fields: { Password: { secretRef: 'mychart' } } }],
+    ['fast_batch', { actions: [{ ifFound: 'x', then: [{ name: 'fast_fill', args: { match: 'p', secretRef: 'mychart' } }] }] }],
+    ['fast_type', { text: 'x', secretRef: 'mychart' }],
+  ]) {
+    const { data } = await mcpCall(r, name, { browser: 'work', ...args });
+    assert.equal(data.code, 'secret_ref_old_helper'); assert.match(data.error, /\/mcp/);
+  }
+  assert.equal(a.sent.length + b.sent.length, 0);
+});

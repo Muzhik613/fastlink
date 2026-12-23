@@ -11,6 +11,10 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-23 — relay: a secretRef from an old helper is refused by name (HO-261223-100051-jmy5, HO-261223-100102-tkxw)
+- **What:** `fastlink-relay/src/mcp.js` refuses any call whose args (fields and batch steps too) still hold `secretRef`, with code `secret_ref_old_helper` and "/mcp reconnect". Nothing reaches the browser.
+- **Why:** a Claude session keeps the helper it started with; before 2.0.7 that helper passed secretRef along and the page answered only "no value provided" (Papa's Mac).
+
 ## 2026-12-23 — helper 2.0.8: the relay cannot choose whose key a secret is encrypted to (HO-261223-093858-pyvy)
 - **What:** `secrets.js` `checkBrowserKey` trusted the browser name in the relay's answer, so a compromised relay could answer under a new name and have its own key accepted. Now the answering browser must be the one the call names; an unnamed call works only with a browser whose key is already remembered, so the FIRST secret fill in a browser names it.
 - **Why:** security review of 0.4.83. Helper only: no extension or relay change.

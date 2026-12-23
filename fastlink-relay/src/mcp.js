@@ -183,6 +183,15 @@ const KNOWN_TOOLS = new Set(TOOLS.map((t) => t.name));
 // The browser's public key for fast_fill {secretRef} (the helper encrypts secrets to it; the relay forwards
 // ciphertext it cannot open: docs/SECRET-FILL.md). Asked by the helper itself, never listed.
 const SECRET_KEY_TOOL = 'fast_secret_key';
+// A current helper replaces every secretRef before it calls. One that arrives here came from a helper older than
+// 2.0.7 (a session keeps the helper it started with until /mcp reconnect) or a client without a helper: refused by
+// name, or the extension would only say "no value provided" (HO-261223-100051-jmy5).
+const holdsSecretRef = (v, depth = 0) => !!v && typeof v === 'object' && depth < 40
+  && (Object.hasOwn(v, 'secretRef') || Object.values(v).some((x) => holdsSecretRef(x, depth + 1)));
+const SECRET_REF_ERROR = {
+  error: 'secretRef was not filled and nothing was done: this session\'s FastLink helper is too old to know secretRef. Reconnect it: /mcp in Claude Code, then FastLink, Reconnect (or restart the session), and send the call again. A connector without the helper (claude.ai, Grok) cannot use secretRef. Do not type or fill the password another way.',
+  code: 'secret_ref_old_helper',
+};
 
 // fast_profile on the relay (connector clients: claude.ai, Grok, a CLI using the URL
 // connector). There is nothing to pin server-side, so check the name and say how to
@@ -459,6 +468,7 @@ async function dispatchTool(params, relay, trace) {
   // `browser` / `lastBrowser` are routing-only: consumed here, never forwarded.
   let { browser, lastBrowser, ...args } = params?.arguments || {};
   if (!name) return errorResult('missing tool name');
+  if (holdsSecretRef(args)) return textResult(SECRET_REF_ERROR);
   const allowTools = toolScope(trace);
   if (allowTools && !allowTools.includes(name)) {
     return textResult({ error: `This token may call only: ${allowTools.join(', ') || '(nothing)'}.`, toolNotAllowed: true });
