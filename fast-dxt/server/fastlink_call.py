@@ -280,6 +280,8 @@ class Client:
         return out
 
     def call(self, name, args=None, timeout=None):
+        if '"secretRef"' in json.dumps(args or {}):
+            raise FastLinkError("secretRef is not supported from Python: use the FastLink helper or call.js")
         target = (args or {}).get("browser") or self.browser
         sealer = None if name in RELAY_NATIVE else self._sealer_for(target)
         if sealer is not None:

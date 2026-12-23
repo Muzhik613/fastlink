@@ -40,6 +40,7 @@ import { setPolicyFromRelay } from './paymentGate.js';
 import { createSessionTabs } from './sessionTabs.js';
 import { createTabGuard } from './tabGuard.js';
 import { findTab } from './actions/tab.js';
+import { redactSecrets, secretsReady } from './secretBox.js';
 
 // tabs each session opened, closed when it ends or idles (sessionTabs.js); background.js feeds it tab events
 export const sessionTabs = createSessionTabs({ log: (e, d) => connLog(`tabs_${e}`, d) });
@@ -61,7 +62,7 @@ const relayHooks = { onOpen: () => {}, onFrame: () => {}, watchIds: () => undefi
 export function setRelayHooks(h) { Object.assign(relayHooks, h); }
 export function sendRelayFrame(obj) {
   if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-  try { socket.send(JSON.stringify(obj)); return true; } catch { return false; }
+  try { socket.send(JSON.stringify(redactSecrets(obj))); return true; } catch { return false; }
 }
 export function resendHello() { if (socket && socket.readyState === WebSocket.OPEN) whenReady(() => sendHello(socket)); }
 
@@ -283,6 +284,9 @@ async function onMessage(ws, e) {
   try {
     reply = await watch.run(msg.id, msg.action, (ctl) =>
       runCall(msg, (action, args) => queue.submit({ id: msg.id, action, args, cancelled: ctl.timedOut }), resolveTarget));
+    // a password FastLink filled never leaves in any result, whichever tool read it back (secretBox.js)
+    await secretsReady;
+    reply = redactSecrets(reply);
     // Spread reply so {result} or {error, ...extras} (plus origin/tabId) reach the relay verbatim.
     if (!replies.sendResult({ type: 'result', id: msg.id, ...reply }, ws)) connLog('result_held', { action: msg.action });
   } finally {

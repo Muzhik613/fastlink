@@ -11,6 +11,12 @@
 //                                                  make the lock code for a secure browser (fast-ext/secure-only/);
 //                                                  --quiet saves it without printing it (remote/automated setup)
 //   node index.js unlock <browser>                 forget this machine's lock code for it
+//   node index.js secret set <name> --origin https://site [--origin …] [--kind password|username|otp]
+//                                                  store a secret for fast_fill {secretRef:"<name>"}; the value is
+//                                                  read from stdin (a pipe, or a hidden prompt), never an argument
+//   node index.js secret list                      names, kinds and sites (never values)
+//   node index.js secret rm <name>                 forget a secret
+//   node index.js secret trust <browser>           accept a browser's new secret key (its FastLink was reinstalled)
 import { createInterface } from 'node:readline';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -153,6 +159,54 @@ async function runUnlock(browser) {
   console.log(had ? `Removed ${file}. This machine can no longer drive "${browser}".` : `No lock code for "${browser}" on this machine.`);
 }
 
+// The secret's value: all of a piped stdin, or one line typed at a prompt that shows nothing.
+async function readSecretValue() {
+  const { stdin, stderr } = process;
+  if (!stdin.isTTY) {
+    const parts = [];
+    for await (const c of stdin) parts.push(c);
+    return Buffer.concat(parts).toString('utf8').replace(/\r?\n$/, '');
+  }
+  stderr.write('Secret (not shown): ');
+  stdin.setRawMode(true);
+  stdin.setEncoding('utf8');
+  try {
+    let v = '';
+    for await (const chunk of stdin) {
+      for (const ch of chunk) {
+        if (ch === '\r' || ch === '\n') return v;
+        if (ch === '\u0003' || ch === '\u0004') throw new Error('cancelled; nothing stored');
+        v = ch === '\u007f' || ch === '\b' ? v.slice(0, -1) : v + ch;
+      }
+    }
+    return v;
+  } finally { stdin.setRawMode(false); stderr.write('\n'); }
+}
+
+async function runSecret([sub, name, ...rest]) {
+  const S = await import('./secrets.js');
+  if (sub === 'set') {
+    const opt = { origins: [] };
+    for (let i = 0; i < rest.length; i += 2) {
+      if (rest[i] === '--origin' && rest[i + 1]) opt.origins.push(S.parseOrigin(rest[i + 1]));
+      else if (rest[i] === '--kind' && rest[i + 1]) opt.kind = rest[i + 1];
+      else throw new Error('usage: secret set <name> --origin https://site [--origin …] [--kind password|username|otp]  (the value comes from stdin, never an argument)');
+    }
+    const r = await S.setSecret(name, await readSecretValue(), opt);
+    console.log(`${r.replaced ? 'Replaced' : 'Stored'} ${r.kind} "${r.name}" for ${r.origins.join(', ')}. Use it as fast_fill {match, secretRef:"${r.name}"}.`);
+  } else if (sub === 'list') {
+    const list = S.listSecrets();
+    for (const s of list) console.log(`${s.name.padEnd(28)} ${s.kind.padEnd(9)} ${s.origins.join(', ')}`);
+    if (!list.length) console.log('No secrets.');
+  } else if (sub === 'rm' && name) {
+    if (!S.removeSecret(name)) throw new Error(`no secret named "${name}"`);
+    console.log(`Removed "${name}".`);
+  } else if (sub === 'trust' && name) {
+    console.log(S.forgetBrowserKey(name) ? `Forgot the old key of "${name}"; its next secret fill remembers the new one.` : `No key remembered for "${name}".`);
+  } else throw new Error('usage: secret set <name> --origin https://site | secret list | secret rm <name> | secret trust <browser>');
+  process.exit(0);
+}
+
 const cmd = process.argv[2];
 if (cmd === 'pair') await runPair(process.argv.slice(2));
 else if (cmd === 'unpair') await runUnpair();
@@ -160,5 +214,6 @@ else if (cmd === 'machines') await runMachines().catch((e) => { console.error(e.
 else if (cmd === 'revoke') await runRevoke(process.argv[3]).catch((e) => { console.error(e.message); process.exit(1); });
 else if (cmd === 'lock') await runLock(process.argv[3], process.argv.includes('--replace'), process.argv.includes('--quiet')).catch((e) => { console.error(e.message); process.exit(1); });
 else if (cmd === 'unlock') await runUnlock(process.argv[3]).catch((e) => { console.error(e.message); process.exit(1); });
+else if (cmd === 'secret') await runSecret(process.argv.slice(3)).catch((e) => { console.error(e.message); process.exit(1); });
 else if (cmd === undefined) serve();
-else { console.error(`unknown command "${cmd}". Commands: pair <CODE> [--name <machine>] [--relay <url>], unpair, machines, revoke <id|name>, lock <browser> [--replace] [--quiet], unlock <browser>`); process.exit(2); }
+else { console.error(`unknown command "${cmd}". Commands: pair <CODE> [--name <machine>] [--relay <url>], unpair, machines, revoke <id|name>, lock <browser> [--replace] [--quiet], unlock <browser>, secret set|list|rm|trust`); process.exit(2); }

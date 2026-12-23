@@ -98,4 +98,5 @@ export async function mcpCall(r, name, args = {}, headers = {}) {
   return { body, data: text && !text.startsWith('Error') ? JSON.parse(text) : text };
 }
 
-export const tick = () => new Promise((res) => setImmediate(res));
+// a timer, not setImmediate: loops of 200 ticks must outlast a slow first import or query on a busy machine
+export const tick = () => new Promise((res) => setTimeout(res, 1));

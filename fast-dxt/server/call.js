@@ -7,6 +7,8 @@
 //   // a call that takes longer than its time limit throws Error('timeout <action>')
 //   await fl.call('fast_upload', { tabId: 123, paths: ['flyer.jpg'], match: 'photos' }); // from ~/.fastlink/uploads
 //
+//   await fl.call('fast_fill', { tabId: 123, match: 'Password', secretRef: 'mychart' }); // a stored secret, by name (secrets.js)
+//
 // Uses this machine's pairing (~/.fastlink/agent.json, made once with
 // `node index.js pair <CODE>`) and the same relay client as the helper, so a
 // script needs no token or broker of its own. `browser` is sent on every call
@@ -22,6 +24,7 @@ import { loadLockCode, SEALED_JS } from './lockFile.js';
 import { createRelayClient } from './relayClient.js';
 import { CLIENT_NAME, HELPER_VERSION } from './helper.js';
 import { uploadArgs } from './upload.js';
+import { withSecrets, SECRET_KEY_TOOL } from './secrets.js';
 
 // Answered by the relay itself, never by the browser: not sealed.
 const RELAY_NATIVE = new Set(['fast_status', 'fast_feedback']);
@@ -127,6 +130,14 @@ export async function connect({ browser = null, client = 'script', timeoutMs = D
       if (u.error) return { error: u.error, browser: null };
       args = u.args;
     }
+    // fast_fill {secretRef}: encrypted here to the browser that will run the call (secrets.js)
+    try {
+      args = await withSecrets(name, args, async (a) => {
+        if (keys) throw new Error('secretRef is not available on a secure (sealed) browser');
+        const { body, served } = await send(SECRET_KEY_TOOL, { ...a, ...(target ? { browser: target } : {}) }, ms);
+        return { body, browser: served };
+      });
+    } catch (e) { return { error: e.message, browser: null }; }
     if (keys) return sealedCall(name, args, ms, target, keys);
     const a = browser && args.browser == null ? { ...args, browser } : args;
     const { r, body, content, served } = await send(name, a, ms);

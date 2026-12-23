@@ -180,6 +180,9 @@ const errorResult = (message) => ({ content: [{ type: 'text', text: `Error: ${me
 // to, so we hand the image back as proper MCP image content instead.
 const IMAGE_TOOLS = new Set(['fast_screenshot']);
 const KNOWN_TOOLS = new Set(TOOLS.map((t) => t.name));
+// The browser's public key for fast_fill {secretRef} (the helper encrypts secrets to it; the relay forwards
+// ciphertext it cannot open: docs/SECRET-FILL.md). Asked by the helper itself, never listed.
+const SECRET_KEY_TOOL = 'fast_secret_key';
 
 // fast_profile on the relay (connector clients: claude.ai, Grok, a CLI using the URL
 // connector). There is nothing to pin server-side, so check the name and say how to
@@ -226,7 +229,7 @@ const MUTATING_TOOLS = new Set([
 // Diagnostic/orchestration tools that may NOT appear as a batch/macro step.
 // fast_upload carries file contents (up to 100 MB): one call of its own, never a batch step.
 // Watches live past the call (an event stream, src/watch.js): never batch steps either.
-const DIAGNOSTIC_ONLY = new Set(['fast_status', 'fast_feedback', 'fast_batch', 'fast_handoff', 'fast_handoff_wait', 'fast_handoff_cancel', 'fast_update', 'fast_fetch', 'fast_evaluate', 'fast_upload', 'fast_watch', 'fast_capture', 'fast_watch_read', 'fast_watch_stop']);
+const DIAGNOSTIC_ONLY = new Set([SECRET_KEY_TOOL, 'fast_status', 'fast_feedback', 'fast_batch', 'fast_handoff', 'fast_handoff_wait', 'fast_handoff_cancel', 'fast_update', 'fast_fetch', 'fast_evaluate', 'fast_upload', 'fast_watch', 'fast_capture', 'fast_watch_read', 'fast_watch_stop']);
 
 // Relay-native tools that never touch a page → exempt from the per-origin consent
 // gate. (fast_batch's STEPS are gated individually inside runBatch.)
@@ -492,7 +495,7 @@ async function dispatchTool(params, relay, trace) {
   if (name === UPLOAD_PART_TOOL) return textResult(await uploadPart(relay, args));
   // Only the relay's own tools are forwarded; anything else is refused by name.
   if (name === SEALED_ACTION) return textResult(await sealedCall(relay, args, browser, lastBrowser, trace));
-  if (!KNOWN_TOOLS.has(name) && name !== 'fast_evaluate') return textResult({ error: `Unknown FastLink tool "${name}". Tools: ${[...KNOWN_TOOLS].join(', ')}.`, unknownTool: true });
+  if (!KNOWN_TOOLS.has(name) && name !== 'fast_evaluate' && name !== SECRET_KEY_TOOL) return textResult({ error: `Unknown FastLink tool "${name}". Tools: ${[...KNOWN_TOOLS].join(', ')}.`, unknownTool: true });
 
   // Relay-native tools that answer without needing a live browser.
   if (name === 'fast_status') {

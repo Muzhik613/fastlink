@@ -16,6 +16,7 @@ import { waitForNetworkIdle, pendingNow } from './waitIdle.js';
 import { frameRead, waitTextAnyFrame, snapshotWithFrames, actWithFrames, inNamedFrame, keyPressInFocus, withFrameHitSnapshot, framesAppeared, withSelectorFrameHint, capRead, READ_MAX, READ_MAX_FULL } from './frames.js';
 import { isInjectableUrl, missingTabError, wakeTab, explainHostRefused, executeMasked, reinjectPageScript } from '../util.js';
 import { gateCall } from '../paymentGate.js';
+import { hasSecret, fillSecrets, secretBox } from './secretFill.js';
 import { moneyCall, moneySheet } from '../moneyGuard.js';
 import { checkExpectedSite } from '../siteGuard.js';
 const CM = globalThis.__fastlinkCardMask;   // the one card-masking rule (src/cardMask.js)
@@ -304,6 +305,8 @@ async function runOne(action, args) {
     if (fid === null) return { error: 'fast_key_press: focus is inside a frame FastLink cannot reach, so the key was not sent (nothing done)', code: 'focus_unreachable', hint: 'fast_click the field (it may be in a frame: fast_snapshot lists frames), then fast_type' };
     return keyPressInFocus(ctx, args, fid);
   }
+  if (action === 'fast_secret_key') return secretBox.issue(args);
+  if (action === 'fast_fill' && hasSecret(args)) { const ctx = await frameCtx(args.tabId); return withAppeared(ctx, await fillSecrets(args, { ctx, act: actWithFrames })); }
   if (FRAME_AWARE.has(action)) { const ctx = await frameCtx(args.tabId); return withAppeared(ctx, await actWithFrames(ctx, action, args)); }
   // fast_scroll {frame}: scroll inside one visible frame (its document or a scroller in it)
   if (action === 'fast_scroll' && args?.frame) return inNamedFrame(await frameCtx(args.tabId), 'fast_scroll', args);
@@ -345,6 +348,7 @@ export function overlayArgs(action, args) {
   const out = { ...args };
   if (action === 'fast_type' && typeof out.text === 'string') out.text = `${out.text.length} characters`;
   if ('value' in out) delete out.value;
+  if ('secret' in out) delete out.secret;
   if ('values' in out) delete out.values;
   if (out.fields && typeof out.fields === 'object') out.fields = Object.fromEntries(Object.keys(out.fields).map((k) => [k, '']));
   if (action === 'fast_upload' && Array.isArray(out.files)) out.files = out.files.map((f) => ({ name: f?.name, bytes: Math.floor(String(f?.data || '').length * 3 / 4) }));
@@ -382,7 +386,7 @@ async function withAppeared(ctx, r) {
 async function frameCtx(tabId) {
   const target = await getTargetTab(tabId);
   const id = target?.id ?? tabId;
-  return { tabId: id, topUrl: target?.url || '', run: (frameId, action, a) => injectPageAction(action, { ...a, tabId: id }, frameId) };
+  return { tabId: id, topUrl: target?.url || '', run: (frameId, action, a, documentId) => injectPageAction(action, { ...a, tabId: id }, frameId, documentId) };
 }
 
 // Stop page.js's still-running fast_wait polls in the tab (a sub-frame answered
@@ -438,7 +442,8 @@ function pageBridge(action, argsJson) {
 // behind it. A deadline, not a retry — the caller gets a structured "page busy".
 const BRIDGE_DEADLINE_MS = 20000;
 const BRIDGE_DEADLINE_MAX_MS = 28000;   // under the relay's 30s call limit
-async function runBridge(tabId, action, args, frameId = 0) {
+// `documentId`: run in that exact document or not at all (a secret's checked page, secretFill.js).
+async function runBridge(tabId, action, args, frameId = 0, documentId = null) {
   const t0 = Date.now();
   // fast_wait answers at its own timeoutMs; the bridge backstop sits just past it
   // (room for the post-match snapshot), never at a 20s floor — a floor turned a
@@ -448,7 +453,7 @@ async function runBridge(tabId, action, args, frameId = 0) {
     : BRIDGE_DEADLINE_MS;
   try {
     const exec = chrome.scripting.executeScript({
-      target: { tabId, frameIds: [frameId] }, world: 'MAIN', func: pageBridge, args: [action, JSON.stringify(args || {})],
+      target: { tabId, ...(documentId ? { documentIds: [documentId] } : { frameIds: [frameId] }) }, world: 'MAIN', func: pageBridge, args: [action, JSON.stringify(args || {})],
     });
     const raced = await Promise.race([exec, new Promise((r) => setTimeout(() => r({ __deadline: true }), deadlineMs))]);
     if (raced && raced.__deadline) {
@@ -484,7 +489,7 @@ async function probePageState(tabId, frameId = 0) {
   }
 }
 
-async function injectPageAction(action, args, frameId = 0) {
+async function injectPageAction(action, args, frameId = 0, documentId = null) {
   // Resolve the tab to act on through the single source of truth (the call's own
   // tabId, else the pinned target if set & alive, else the active tab) and inject
   // by explicit id, so snapshots/clicks/fills land on the tab the assistant is driving
@@ -494,7 +499,7 @@ async function injectPageAction(action, args, frameId = 0) {
   if (!isInjectableUrl(target.url)) return { error: `Restricted URL: ${target.url}` };
 
   const beforeUrl = target.url;
-  let result = await runBridge(target.id, action, args, frameId);
+  let result = await runBridge(target.id, action, args, frameId, documentId);
 
   // HEALTH-CHECK / AUTO-REINJECT. After an extension reload the MAIN-world
   // page.js is gone from already-open tabs (window.__fastlink undefined) while
@@ -504,7 +509,7 @@ async function injectPageAction(action, args, frameId = 0) {
   // {__fastlinkMissing}; re-inject page.js and retry ONCE so the tab self-heals.
   if (result && result.__fastlinkMissing) {
     const ok = await reinjectPageScript(target.id, frameId);
-    if (ok) result = await runBridge(target.id, action, args, frameId);
+    if (ok) result = await runBridge(target.id, action, args, frameId, documentId);
     // Still not attached (restricted URL, crashed renderer, inject blocked) →
     // return a DISTINCT, machine-readable error instead of a silent empty
     // result, so the assistant/the relay can tell the user to reload the tab.

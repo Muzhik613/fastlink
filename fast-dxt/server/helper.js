@@ -16,9 +16,10 @@ import { createRelayClient } from './relayClient.js';
 import { PAIR_URL } from './agentFile.js';
 import { withUploadPaths, uploadArgs } from './upload.js';
 import { recordSpent } from './money-approve.js';
+import { withSecrets, SECRET_KEY_TOOL } from './secrets.js';
 import { log } from './log.js';
 
-export const HELPER_VERSION = '2.0.6';
+export const HELPER_VERSION = '2.0.7';
 // the relay's notification that ends this session (fastlink-relay src/mcp.js)
 export const SESSION_END_METHOD = 'notifications/fastlink/session_end';
 export const CLIENT_NAME = `fastlink-helper@${hostname()}`;
@@ -96,6 +97,18 @@ const MAX_SAVE_CHUNKS = 200; // 400M chars: far past any page, stops a runaway l
 export function withSaveTo(tool) {
   if (tool.name !== 'fast_text') return tool;
   return { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, saveTo: SAVE_TO_ARG } } };
+}
+
+// fast_fill `secretRef` (helper-only): a secret stored on this machine, by name (secrets.js).
+const SECRET_REF_ARG = {
+  type: 'string',
+  description: 'Instead of `value`: the NAME of a secret stored on this machine (password, username, code). FastLink fills it without showing it to you, only on its own site; the result says "filled, N chars". Never put a password in `value`.',
+};
+export function withSecretRef(tool) {
+  if (tool.name !== 'fast_fill') return tool;
+  const p = tool.inputSchema.properties;
+  const fields = p.fields ? { fields: { ...p.fields, description: `${p.fields.description} For a stored secret: {label: {secretRef: "<name>"}}.` } } : {};
+  return { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...p, ...fields, secretRef: SECRET_REF_ARG } } };
 }
 
 const text = (obj) => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj) }] });
@@ -179,7 +192,7 @@ export function createHelper({ loadAgent, pairCommand, lastBrowserStore = { get:
   async function listTools() {
     if (!ensureRelay()) return { tools: [UNPAIRED_STATUS_TOOL, PROFILE_TOOL] };
     const r = await relay.request('tools/list', {});
-    const tools = (r?.tools || []).filter((t) => t.name !== 'fast_profile').map(stripRoutingArgs).map(withSaveTo).map(withUploadPaths);
+    const tools = (r?.tools || []).filter((t) => t.name !== 'fast_profile').map(stripRoutingArgs).map(withSaveTo).map(withSecretRef).map(withUploadPaths);
     return { ...r, tools: [...tools, PROFILE_TOOL] };
   }
 
@@ -252,6 +265,14 @@ export function createHelper({ loadAgent, pairCommand, lastBrowserStore = { get:
       if (u.error) return errorText(`Error: ${u.error}`);
       callArgs = u.args;
     }
+
+    try {
+      callArgs = await withSecrets(name, callArgs, async (a) => {
+        const route = args.browser != null ? { browser: args.browser } : h ? { lastBrowser: h } : {};
+        const r = await relay.request('tools/call', { name: SECRET_KEY_TOOL, arguments: { ...a, ...route } });
+        return { body: r?.isError ? { error: r.content?.[0]?.text } : resultJson(r), browser: r?._meta?.['fastlink/browser'] ?? null };
+      });
+    } catch (e) { return errorText(`Error: ${e.message}`); }
 
     let result;
     try {

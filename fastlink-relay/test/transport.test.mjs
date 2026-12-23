@@ -2,7 +2,7 @@
 // same device, close grace, per-device origin cache.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeRelay, fakeSocket, reply } from './helpers.mjs';
+import { makeRelay, fakeSocket, reply, tick } from './helpers.mjs';
 
 const target = (r, name, token) => ({ ws: r.ctx.getWebSockets().find((s) => s.deserializeAttachment().deviceToken === token && s.readyState === 1), name, deviceToken: token });
 
@@ -146,7 +146,7 @@ test('writes carry expectOrigin = the origin the gates approved for that tab', a
   await reply(r, a, a.lastCall().id, { result: 1, origin: 'https://site.test', tabId: 7 });
   await p;
   p = mcpCall(r, 'fast_click', { tabId: 7, text: 'Go' });
-  for (let i = 0; i < 200 && a.lastCall().action !== 'fast_click'; i++) await new Promise((res) => setImmediate(res));
+  for (let i = 0; i < 200 && a.lastCall().action !== 'fast_click'; i++) await tick();
   assert.equal(a.lastCall().action, 'fast_click');
   assert.equal(a.lastCall().args.expectOrigin, 'https://site.test');
   await reply(r, a, a.lastCall().id, { result: { ok: true }, origin: 'https://site.test', tabId: 7 });

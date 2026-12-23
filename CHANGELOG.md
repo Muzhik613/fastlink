@@ -11,6 +11,15 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-23 — extension 0.4.83, helper 2.0.7, relay: fast_fill fills a stored password by name (HO-261223-093858-pyvy, HO-261223-093920-25k4)
+- **What:** `fast_fill {match, secretRef:"mychart"}` (also per field and as a fast_batch step). The helper looks the name up on its own machine, encrypts the value to the browser's key, and the extension fills it. The relay forwards ciphertext; results say "filled, N chars". Full description and limits: `docs/SECRET-FILL.md`.
+  - helper: `server/secrets.js` (store, seal), `index.js secret set|list|rm|trust`, `secretRef` in fast_fill's schema; `call.js` takes it too, `fastlink_call.py` refuses it.
+  - extension: `src/secretBox.js` (browser key, single-use challenges, masking of filled passwords in every result and watch event), `src/actions/secretFill.js` (origin check, fill pinned by documentId), page.js `fillSecret` (field kind), cardMask.js (a filled field stays masked when the page reveals it).
+  - relay: forwards the unlisted `fast_secret_key`.
+- **Why:** a password given as fast_fill's `value` is written into that session's transcript (Papa's Mac, MyChart, 12-23).
+- **Not the macOS Keychain:** it can raise a password prompt on the user's screen. The store is two 0600 files the helper owns, on every OS.
+- **Verified:** new `e2e-secretref.mjs` 18/18 (normal and operator build: right site, wrong site, wrong field, cross-origin frame with a spying parent page, replay, revealed field, page echo, captured login request); helper 35/35 + Python, extension 146/146, relay 134/134; e2e-money 56/56, cardmask 29/29, blankframe 30/30, watch 37/37, paygate 15/15, shadow 12/12, leave 10/10, secrets 5/5, iframe 30/31 (`/nx`, stale since 0.4.74). Relay tests' `tick` is now a timer: 200 setImmediate turns ran out on a busy machine.
+
 ## 2026-12-21 — extension 0.4.82: a message that names a payment is not one (money guard, HO-261221-170055-imkq)
 - **What:** at 16:58 on mac (WhatsApp Web) the money guard refused Send on an approved text asking Rabbi Dimarsky to pay Pinchas $720 by Zelle: the chat text ("pay … $720", "Zelle") made web.whatsapp.com a "money page", so its bare "Send" counted as a commit button. `cardMask.js`:
   - `MESSAGING_HOSTS` (WhatsApp Web, Google Messages / Gmail / Chat / Voice, Outlook, Yahoo / Proton mail, Telegram, Slack, Teams, Discord, Messenger, Skype): the page text never makes a money page there. A control whose OWN words move money ("Send payment") or a pay / place-order control is still refused on them.

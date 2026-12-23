@@ -2971,6 +2971,38 @@ async function runPageAction(action, args) {
     return out;
   };
 
+  // A secret (secretFill.js; the document's origin is already checked there): only into the kind of field it is
+  // for, so a password never lands where the page shows it. The field is marked first, so every read of it is
+  // masked (cardMask.js fieldKind). The result says only how many characters went in.
+  const SECRET_FIELD = {
+    password: { types: /^password$/, is: 'a password field (type=password)' },
+    username: { types: /^(text|email|tel)$/, words: /user|log[- _]?[io]n|sign[- _]?[io]n|e-?mail|account|member|phone|\bid\b|(?:online|customer|user)[-_ ]?id/i, is: 'a username field' },
+    otp: { types: /^(text|tel|number|password)$/, words: /one[- _]?time|otp|passcode|verif|2fa|mfa|\bcode\b|\bpin\b/i, is: 'a one-time-code field' },
+  };
+  const fillSecret = (found, secret) => {
+    const no = (why) => ({ error: `secret not filled: ${why} (nothing written)`, code: 'secret_refused' });
+    const el = elAt(found);
+    if (!el) return no('the field is gone');
+    if (!secret) return no('its value did not arrive');
+    const rule = SECRET_FIELD[secret.kind];
+    let here = null;
+    try { here = el.ownerDocument.defaultView.origin; } catch {}
+    if (here !== secret.origin) return no(`the field is in a frame of ${here || 'another site'}, not ${secret.origin}`);
+    const at = (n) => el.getAttribute(n) || '';
+    const words = [at('autocomplete'), at('name'), at('id'), at('placeholder'), at('aria-label'), labelFor(el) || ''].join(' ');
+    const mine = at('data-fastlink-secret') === secret.kind;
+    if (!rule || el.tagName !== 'INPUT' || !rule.types.test(el.type || 'text') || CM.fieldKind(el) === 'card'
+      || (secret.kind === 'username' && CM.fieldKind(el) && !mine) || (rule.words && !rule.words.test(words))) {
+      return no(`${JSON.stringify(found.label || found.name || found.placeholder || el.tagName.toLowerCase())} is not ${rule ? rule.is : 'a sign-in field'}`);
+    }
+    el.setAttribute('data-fastlink-secret', secret.kind);
+    const r = fillItem(found, secret.value, false);
+    if (r.error) { if (!mine) el.removeAttribute('data-fastlink-secret'); return r; }
+    delete r.valueSet;
+    if (r.hint) r.hint = 'set without key presses: if the sign-in is refused although the password is right, hand it to the user (fast_handoff); never type it';
+    return r;
+  };
+
   const pickByText = (items, getText, query) => {
     const lo = query.toLowerCase();
     return items.find(o => getText(o) === lo)
@@ -4702,10 +4734,10 @@ async function runPageAction(action, args) {
     const specs = multi
       ? Object.entries(args.fields).map(([match, raw]) => {
           const spec = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : { value: raw };
-          return { match: String(match), value: spec.value ?? spec.text, index: spec.index ?? args.index, section: String(spec.section ?? spec.near ?? formSection).trim(),
+          return { match: String(match), value: spec.value ?? spec.text, secret: spec.secret, index: spec.index ?? args.index, section: String(spec.section ?? spec.near ?? formSection).trim(),
                    append: spec.append ?? !!args.append, exactName: spec.name != null ? String(spec.name).toLowerCase() : (spec.exact ? String(match).toLowerCase() : null) };
         })
-      : [{ match: String(args.match), value: args.value ?? args.text, index: args.index, section: formSection, append: !!args.append, exactName: null }];
+      : [{ match: String(args.match), value: args.value ?? args.text, secret: args.secret, index: args.index, section: formSection, append: !!args.append, exactName: null }];
     for (const sp of specs) sp.m = sp.match.toLowerCase();
 
     // Resolve every field against one match pool (offscreen controls included);
@@ -4714,7 +4746,7 @@ async function runPageAction(action, args) {
     const resolveAll = () => {
       const found = new Map(), misses = new Map(), usedI = new Set();
       for (const sp of specs) {
-        if (sp.value == null) { misses.set(sp, { error: "no value provided — use '' to clear the field", skipped: true }); continue; }
+        if (sp.value == null && sp.secret == null) { misses.set(sp, { error: "no value provided — use '' to clear the field", skipped: true }); continue; }
         let pool = snap.items.filter(it => isFillable(it) && !usedI.has(it.i));
         // A field in an open dialog wins over the page behind it: "Name" in a just-opened
         // Create dialog, not "Virtual machine name" under it.
@@ -4822,7 +4854,7 @@ async function runPageAction(action, args) {
     // Why a miss missed: candidates (visible fields), hidden label matches, and a
     // redirect when the name belongs to a dropdown (react-select input, combobox).
     const enrichMiss = (sp, miss) => {
-      if (miss.skipped || miss.sections || miss.fieldsInSection || miss.matches || miss.candidates) return miss;
+      if (miss.code === 'secret_refused' || miss.skipped || miss.sections || miss.fieldsInSection || miss.matches || miss.candidates) return miss;
       const rep = fillMissReport(sp.m, snap.items.filter(it => isFillable(it) && !it.offscreen));
       const offMatches = snap.items.filter(it => it.offscreen && isFillable(it) && fieldMatchesText(it, sp.m));
       const out = { ...miss, ...rep };
@@ -4886,7 +4918,8 @@ async function runPageAction(action, args) {
       const el = elAt(it);
       revealIfOffscreen(it, el);
       const ri = rowInfoOf(el);   // read BEFORE the write: a re-render can detach the written node
-      const r = fillItem(it, sp.value, sp.append);
+      const secret = sp.secret != null ? (args.__secrets || {})[sp.secret] : null;
+      const r = sp.secret != null ? fillSecret(it, secret) : fillItem(it, sp.value, sp.append);
       if (r.error) { res.misses.set(sp, r); continue; }
       if (it.ariaLabel && !r.filled.label) r.filled.ariaLabel = it.ariaLabel;
       if (ri) r.filled.row = ri;   // a write into a repeated row names the row it landed in
@@ -4895,7 +4928,7 @@ async function runPageAction(action, args) {
       // Autocomplete: capture ITS list before the next field's write moves focus
       // (which closes it) — a later field must not hide an earlier uncommitted one.
       let ac = null;
-      if (el && isAutocomplete(el)) { typedKeys(el, sp.value); acRecord(el, sp.value); ac = await awaitSuggestions(el); }
+      if (el && sp.secret == null && isAutocomplete(el)) { typedKeys(el, sp.value); acRecord(el, sp.value); ac = await awaitSuggestions(el); }
       written.set(sp, { el, r, ac });
       WROTE.push(sp.match);
     }
@@ -4903,7 +4936,12 @@ async function runPageAction(action, args) {
     // with what was written (native select: the selected option's text/value).
     // Never throws: a field that was written is reported as written even when its read-back fails.
     const verifyOne = (sp, el, r) => {
-      try { return verifyRead(sp, el, r); } catch (e) {
+      try {
+        if (sp.secret == null) return verifyRead(sp, el, r);
+        const { value } = args.__secrets[sp.secret];
+        const head = verifyRead({ ...sp, value }, el, r);
+        return head.verified ? { ...head, value: `filled, ${value.length} chars` } : head;
+      } catch (e) {
         return { verified: false, value: '', reason: `written, but reading it back threw (${String((e && e.message) || e).slice(0, 160)}) — the value was put in; read the page (fast_snapshot) before reporting it as set, and do not fill it again` };
       }
     };

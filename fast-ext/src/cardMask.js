@@ -107,6 +107,8 @@
   function fieldKind(el) {
     if (!el || el.nodeType !== 1) return null;
     if (tagOf(el) === 'INPUT' && String(el.type || '').toLowerCase() === 'password') return 'password';
+    // a field FastLink filled from a secretRef stays masked whatever the page turns it into (page.js fillSecret)
+    if (attr(el, 'data-fastlink-secret') != null) return 'password';
     if (!isValueField(el)) return null;
     const ac = String(attr(el, 'autocomplete') || '').toLowerCase().split(/\s+/);
     // a password shown as text (a "show password" eye) or a one-time code is still a secret (HO-261216-040317)

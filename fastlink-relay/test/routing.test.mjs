@@ -189,3 +189,17 @@ test('unknown tool names are refused by name, never forwarded', async () => {
   assert.equal(data.unknownTool, true);
   assert.equal(a.sent.length + b.sent.length, 0);
 });
+
+// docs/SECRET-FILL.md: the helper asks a browser for its public key, then sends fast_fill with ciphertext.
+test('fast_secret_key reaches the named browser, is not listed, and is no batch step', async () => {
+  const { a, b, devices, sockets } = twoBrowsers();
+  const { r } = await makeRelay({ devices, sockets });
+  const { ws, call, out } = await drive(r, sockets, 'fast_secret_key', { browser: 'home', count: 2 });
+  assert.equal(ws, b);
+  assert.deepEqual([call.action, call.args], ['fast_secret_key', { count: 2 }]);
+  assert.equal(out.body.result._meta['fastlink/browser'], 'home');
+  assert.ok(!TOOLS.some((t) => t.name === 'fast_secret_key'));
+  const batch = await mcpCall(r, 'fast_batch', { browser: 'work', actions: [{ name: 'fast_secret_key', args: {} }] });
+  assert.match(JSON.stringify(batch.data), /not allowed as a batch step/);
+  assert.equal(a.sent.length, 0);
+});
