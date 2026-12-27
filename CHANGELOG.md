@@ -19,6 +19,7 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **Why:** Papa's fal.ai $10 (12/27): refused at 14:48 (approval on checkout.stripe.com, charged inside fal.ai) and 14:57 (the dialog names no payee).
 - **Verified:** unit 151/151, e2e-money 63/63 (new: the fal dialog, $25 with $10 listed, a wrong payee, Stripe checkout of fal / of another merchant / of another amount), e2e-cardmask 29/29, e2e-paygate 15/15.
 - **Feed:** not released there (stays 0.4.83): the money guard is off in every other build.
+- **Live:** mac + mac-2 0.4.84-operator (evaluate on) 12-27 ~15:16 CT, reading and clicking checked in both; rollback: `~/Backups/fastlink-fast-ext-0.4.83-20261227.tgz` on that Mac.
 - **Open:** a pay button whose words the guard does not know ("subscribe · $5.00", Sync.so 12/25) is not judged at all, so it needs no approval and leaves no SPENT line.
 
 ## 2026-12-23 — relay: a secretRef from an old helper is refused by name (HO-261223-100051-jmy5, HO-261223-100102-tkxw)
