@@ -15,6 +15,7 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `cardMask.js` `subscribes`: Subscribe / Upgrade / Renew / Reactivate / Join / Become a member / Start (get, try) … plan, trial, subscription, membership need a money approval when the page is a checkout (a card field, a VISIBLE payment-provider frame, Stripe's hosted checkout, or a stated total due). Elsewhere (a price list, a newsletter box) they stay free. An approved one always spends the approval. Operator build only; not on the feed.
 - **Why:** Sync.so 12/25: "subscribe · $5.00" charged a card with no approval check and no SPENT line. Closes the "Open" line of 0.4.84.
 - **Verified:** unit 153/153, e2e-money 67/67 (new: Sync.so-like page), e2e-cardmask 29/29, e2e-paygate 15/15.
+- **Live:** mac + mac-2 0.4.85-operator (evaluate on) 12-27 ~15:27 CT, reading and clicking checked in both; rollback: `~/Backups/fastlink-fast-ext-0.4.84-20261227.tgz` on that Mac.
 - **Limits:** a one-click upgrade on a saved card, on a page that shows neither a card form nor a total due, is not recognized.
 
 ## 2026-12-27 — extension 0.4.84: the store itself is the payee on its own site (money guard, job 1819)
