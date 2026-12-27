@@ -147,3 +147,52 @@ test('Sectigo domain-validation "Next >" is not a money action, and its code is 
   assert.ok(CM.moneyAction(c.next), 'Next on a card form');
   assert.equal(CM.moneyVerdict(c.next, { approval: null, why: 'no money approval for this session' }).refuse, true);
 });
+
+// ── the store is the payee (job 1819): fal.ai's "Confirm credit purchase" dialog, as the run saw it 12/27 14:57 ──
+const FAL_TEXT = 'Credits\nBalance $0.25\n$10\n$25\nConfirm credit purchase\nYou are about to purchase $10.00 in credits. This will be charged to your payment method on file.\nCancel\nPurchase $10.00';
+function payPage({ host = 'fal.ai', text = FAL_TEXT, button = 'Purchase $10.00' } = {}) {
+  const doc = { location: { href: `https://${host}/`, hostname: host }, body: { innerText: text }, querySelectorAll: () => [] };
+  const win = {}; win.top = win; doc.defaultView = win;
+  return { nodeType: 1, tagName: 'BUTTON', type: 'button', value: '', innerText: button, ownerDocument: doc, form: null, labels: [],
+    getAttribute: () => null, closest(sel) { return sel === 'form' ? null : this; } };
+}
+const FAL = { card: '75c5d2eb-buy-fal_ai', amount: 10, payee: 'fal - Features & Labels, Inc.', site: 'fal.ai' };
+const verdict = (page, approval = FAL) => CM.moneyVerdict(payPage(page), { approval, committed: false });
+
+test('fal.ai: the approved $10 passes though the dialog names no company, and commits', () => {
+  const v = verdict();
+  assert.equal(v.allow, true, v.why);
+  assert.equal(v.commit, true);
+  assert.equal(verdict({ host: 'www.fal.ai' }).commit, true, 'a subdomain of the store');
+});
+test('on the store\'s own site the amount still decides, and the button\'s own amount first', () => {
+  assert.match(verdict({ text: 'Confirm credit purchase\nTotal $100.00', button: 'Purchase' }).why, /amount differs/);
+  assert.match(verdict({ button: 'Purchase $25.00' }).why, /another amount/, '$10 is listed on the page too');
+  assert.match(verdict({ button: 'Purchase $100.00' }).why, /another amount/);
+  assert.equal(CM.moneyVerdict(payPage(), { approval: null, why: 'no money approval for this session' }).refuse, true, 'no approval');
+});
+test('a payee without the site\'s brand must be named on the page; banks, processors and platforms never stand in for one', () => {
+  assert.match(verdict({}, { ...FAL, payee: 'Bob Smith' }).why, /payee is not named/);
+  assert.match(verdict({}, { ...FAL, payee: 'Falcon Heating' }).why, /payee is not named/, '"fal" is not a word of it');
+  const other = { host: 'evil.example', text: FAL_TEXT };
+  assert.equal(verdict(other).refuse, true, 'the brand rule holds only on the approved site');
+  for (const [payee, site] of [['Chase Plumbing', 'chase.com'], ['PayPal - Bob', 'paypal.com'], ['Stripe', 'checkout.stripe.com'],
+    ['The Chesed Fund - KNB', 'thechesedfund.com'], ['eBay seller joe', 'ebay.com']]) {
+    assert.equal(CM.payeeIsStore(payee, site), false, site);
+    assert.equal(verdict({ host: site, text: 'Payment amount $10.00', button: 'Purchase' }, { ...FAL, payee, site }).refuse, true, site);
+  }
+  for (const [payee, site] of [['fal', 'fal.ai'], ['Home Depot', 'homedepot.com'], ['Target Corp.', 'www.target.com'], ['Example Ltd', 'shop.example.co.uk'], ['Sync.so (Synchronicity Labs Inc.)', 'sync.so']]) {
+    assert.equal(CM.payeeIsStore(payee, site), true, site);
+  }
+});
+test('the store\'s approval on Stripe\'s checkout: the page must name the payee', () => {
+  const host = 'checkout.stripe.com';
+  assert.equal(verdict({ host, text: 'fal - Features & Labels, Inc.\nTotal due today $10.00', button: 'Pay' }).commit, true);
+  assert.equal(verdict({ host, text: 'fal - Features & Labels, Inc.\nTotal due today $10.00', button: 'Pay' }, { ...FAL, payee: 'fal' }).commit, true);
+  assert.equal(verdict({ host, text: 'Falcon Heating\nTotal due today $10.00', button: 'Pay' }).refuse, true, 'another merchant');
+  assert.equal(verdict({ host, text: 'Falcon Heating\nTotal due today $10.00', button: 'Pay' }, { ...FAL, payee: 'fal' }).refuse, true, 'letters inside a word');
+  assert.equal(verdict({ host, text: 'fal - Features & Labels, Inc.\nTotal due today $100.00', button: 'Pay' }).refuse, true, 'another amount');
+  assert.equal(CM.isHostedCheckout(host, 'bankofamerica.com'), false, 'a bank approval never reaches Stripe');
+  assert.equal(CM.isHostedCheckout('js.stripe.com', 'fal.ai'), false);
+  assert.equal(CM.isHostedCheckout('checkout.stripe.com.evil.example', 'fal.ai'), false);
+});

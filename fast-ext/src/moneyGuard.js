@@ -7,7 +7,9 @@
 // minted on the owner's machine when the owner says yes to a money card (fast-dxt/server/money-approve.js), handed to
 // the session in env FASTLINK_MONEY_APPROVAL, and attached to calls by the helper (never by the model).
 //   • scoped: only on `site` (the tab's host or a subdomain), only while the page shows `payee` and `amount`
-//     (or a flow-opening control like "Send a Wire/ACH"; cardMask.js moneyVerdict);
+//     (or a flow-opening control like "Send a Wire/ACH"; cardMask.js moneyVerdict). On a store's own site the store is
+//     the payee when its brand is in the payee's name; its approval also covers its processor's hosted checkout
+//     (checkout.stripe.com), once that tab's top page names the payee and shows the amount (hostedCheck, job 1819);
 //   • one use: the first money action on a page showing payee + amount COMMITS it; for COMMIT_GRACE_MS after that
 //     (a code / final confirm step) money actions pass in THAT tab only, unless the page stages another amount; then it
 //     is spent for good (chrome.storage.local);
@@ -81,12 +83,24 @@ export async function moneyStateFor(token, tabUrl, { keyHex, now = Date.now(), t
   if (!v.approval) return { approval: null, committed: false, why: v.why };
   const ap = v.approval;
   const host = hostOf(tabUrl);
-  if (!onSite(host, ap.site)) return { approval: null, committed: false, why: `the money approval (card ${ap.card}) is for ${ap.site}, not ${host || 'this tab'}` };
+  const hosted = !onSite(host, ap.site) && globalThis.__fastlinkCardMask.isHostedCheckout(host, ap.site);
+  if (!hosted && !onSite(host, ap.site)) return { approval: null, committed: false, why: `the money approval (card ${ap.card}) is for ${ap.site}, not ${host || 'this tab'}` };
   const rec = (await usedAll())[ap.nonce];
   const st = useState(rec, now);
   if (st === 'spent') return { approval: null, committed: false, why: `the money approval for card ${ap.card} was already used` };
   if (st === 'committed' && rec.tabId != null && rec.tabId !== tabId) return { approval: null, committed: false, why: `the money approval for card ${ap.card} was already used in another tab (its follow-up steps pass only in the tab where it was paid)` };
-  return { approval: { card: ap.card, amount: ap.amount, payee: ap.payee, nonce: ap.nonce, exp: ap.exp }, committed: st === 'committed', why: null };
+  return { approval: { card: ap.card, amount: ap.amount, payee: ap.payee, site: ap.site, nonce: ap.nonce, exp: ap.exp }, committed: st === 'committed', why: null, ...(hosted ? { hosted: true } : {}) };
+}
+
+// A store's approval on its processor's checkout: every merchant shares that host, so before anything passes there (a
+// step before the amount, or a frame that shows neither) the tab's TOP page must name the payee and show the amount.
+async function hostedCheck(money, tab, deps) {
+  if (!money.hosted || !money.approval || money.committed) return money;
+  let s = null;
+  try { s = await deps.probe(tab.id, { __money: money, shows: true }); } catch {}
+  if (s?.payee === true && s?.amount === true) return money;
+  const ap = money.approval;
+  return { approval: null, committed: false, why: `the money approval (card ${ap.card}) is for ${ap.amount} to ${ap.payee} on ${ap.site}, and this ${hostOf(tab.url)} page does not show ${s?.payee ? 'that amount' : 'that payee'}` };
 }
 
 // Decide one call. deps: { config (callHooks moneyGuard: {keyHex} | null), getTab(tabId), probe(tabId, args) → page answer }
@@ -100,7 +114,7 @@ export async function moneyCall(action, rawArgs, deps) {
   if (!needs) return pass;
   const tab = await deps.getTab(args.tabId);
   if (!tab?.id) return pass;   // the action itself reports the missing tab
-  const money = await moneyStateFor(moneyApproval, tab.url, { keyHex: deps.config.keyHex, tabId: tab.id });
+  const money = await hostedCheck(await moneyStateFor(moneyApproval, tab.url, { keyHex: deps.config.keyHex, tabId: tab.id }), tab, deps);
   const after = async (r) => {
     const note = r && typeof r === 'object' ? r.moneyGuard : null;
     if (note && note.commit && money.approval) await markCommitted(money.approval, { tabId: tab.id });
@@ -137,7 +151,7 @@ export async function moneySheet(action, rawArgs, deps) {
   const pass = { args, after: async () => {} };
   if (!deps.config || !['fast_click', 'fast_key_press', 'fast_type', 'fast_fill', 'fast_click_xy'].includes(action)) return pass;
   const tab = await deps.getTab(typeof args.tabId === 'number' ? args.tabId : undefined);
-  const money = await moneyStateFor(moneyApproval, tab?.url || '', { keyHex: deps.config.keyHex, tabId: tab?.id ?? null });
+  const money = await hostedCheck(await moneyStateFor(moneyApproval, tab?.url || '', { keyHex: deps.config.keyHex, tabId: tab?.id ?? null }), tab, deps);
   if (!money.approval) {
     return { error: `${action} on the payment sheet refused by the money guard: ${money.why}. Nothing was done.`, code: 'money_guard',
       hint: 'STOP: report this to the owner and wait. A payment needs the owner\'s approval of that exact payment, given to the session when it starts.' };

@@ -155,7 +155,7 @@ export async function dispatchAction(action, rawArgs) {
       const g = await gateCall('fast_click_xy', { tabId: typeof args.tabId === 'number' ? args.tabId : undefined }, { getTab: (id) => getTargetTab(id), executeMasked, forceCheckout: true });
       if (g.error) return g;
     }
-    const m = await moneySheet(action, args, { config: moneyGuard, getTab: (id) => getTargetTab(id) });
+    const m = await moneySheet(action, args, { config: moneyGuard, getTab: (id) => getTargetTab(id), probe: (tabId, a) => injectPageAction('__money_probe', { ...a, tabId }) });
     if (m.error) return m;
     const r = CM.redactDeep(await sheetAction(action, m.args));
     await m.after(r);

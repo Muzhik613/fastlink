@@ -76,6 +76,12 @@ const WPAGE = (host, u) => {
   if (/^mail\.google\.com/.test(host)) return page(`<div role=dialog aria-label="New Message"><input aria-label="To recipients" value="rabbi@example.org">
 <input aria-label="Subject" value="Zelle payment for Pinchas"><div contenteditable=true role=textbox aria-label="Message Body">${MSG} Amount $720.</div>
 <div role=button tabindex=1 onclick="window.gs=(window.gs||0)+1">Send</div></div>`);
+  // fal.ai's quick buy (12/27 14:57): the dialog names no company. Stripe's checkout names the merchant.
+  if (/^fal\.ai/.test(host)) return page(`<h1>Credits</h1><p>Balance $0.25</p><ul><li>$10</li><li>$25</li></ul><div role=dialog><h2>Confirm credit purchase</h2>
+<p>You are about to purchase $${q.searchParams.get('a')} in credits. This will be charged to your payment method on file.</p>
+<button>Cancel</button><button id=buy onclick="window.fb=(window.fb||0)+1">Purchase $${q.searchParams.get('a')}</button></div>`);
+  if (/^checkout\.stripe\.com/.test(host)) return page(`<p>${q.searchParams.get('p')}</p><p>Total due today $${q.searchParams.get('a')}</p>
+<button id=buy onclick="window.fb=(window.fb||0)+1">Pay</button><button onclick="window.nl=(window.nl||0)+1">Pay without Link</button>`);
   return null;
 };
 const srv = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(WPAGE(req.headers.host || '', req.url) ?? ZPAGE(req.url) ?? PAGE(req.url)); });
@@ -112,7 +118,7 @@ const check = (name, ok, detail = '') => { results.push([name, ok]); log(ok ? 'P
 
 const udd = mkdtempSync(path.join(tmpdir(), 'fl-money-'));
 const chrome = spawn(CHROME, [`--user-data-dir=${udd}`, `--load-extension=${EXT}`, `--disable-extensions-except=${EXT}`, `--remote-debugging-port=${CDP}`,
-  `--host-resolver-rules=MAP secure.bankofamerica.com 127.0.0.1, MAP web.whatsapp.com 127.0.0.1, MAP mail.google.com 127.0.0.1`, '--headless=new', '--no-sandbox', '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  `--host-resolver-rules=MAP secure.bankofamerica.com 127.0.0.1, MAP web.whatsapp.com 127.0.0.1, MAP mail.google.com 127.0.0.1, MAP fal.ai 127.0.0.1, MAP checkout.stripe.com 127.0.0.1`, '--headless=new', '--no-sandbox', '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
 
 try {
   let sw;
@@ -235,6 +241,33 @@ try {
   const again = await act('fast_click', { text: 'Send' });
   check('one use: after the payment the approval is spent', aged === 1 && refused(again) && /already used/.test(JSON.stringify(again)), `aged=${aged} ` + JSON.stringify(again).slice(0, 300));
   check('exactly one payment went through', (await counts()).s === 1, JSON.stringify(await counts()));
+
+  // ── a store's own site and its Stripe checkout (job 1819) ──
+  {
+    const go = async (h, u) => { await call(null, 'fast_nav', { tabId, url: `http://${h}:${PORT}${u}`, noSnapshot: true }); await sleep(400); };
+    const token = (card, payee = 'fal - Features & Labels, Inc.') => mint({ card, amount: '10', payee, site: 'fal.ai', minutes: 30 });
+    const buy = (text) => act('fast_click', { text, role: 'button', noSnapshot: true });
+    const paid = () => pev('window.fb||0');
+    await go('fal.ai', '/?a=10.00');
+    check('fal, no approval: Purchase $10.00 refused', refused(await buy('Purchase $10.00')));
+    TOKEN = token('fal-wrong', 'Bob Smith');
+    check('fal, approval for a payee that is not the store: refused', refused(await buy('Purchase $10.00')));
+    TOKEN = token('fal-1');
+    await go('fal.ai', '/?a=25.00');
+    check('fal, approved $10: Purchase $25.00 refused though $10 is listed', refused(await buy('Purchase $25.00')) && (await paid()) === 0);
+    await go('fal.ai', '/?a=10.00');
+    const f = await buy('Purchase $10.00');
+    check('fal, approved $10: the dialog that names no company passes and commits (12/27 14:57)', !errOf(f) && (f.result ?? f).moneyGuard?.commit === true && (await paid()) === 1, JSON.stringify(f).slice(0, 400));
+    TOKEN = token('fal-2');
+    await go('checkout.stripe.com', '/?p=Falcon%20Heating&a=10.00');
+    check('stripe, approved for fal: another merchant for $10 refused', refused(await buy('Pay')) && refused(await buy('Pay without Link')) && (await paid()) === 0);
+    await go('checkout.stripe.com', '/?p=fal%20-%20Features%20%26%20Labels%2C%20Inc.&a=100.00');
+    check('stripe, approved for fal: $100 refused', refused(await buy('Pay')) && (await paid()) === 0);
+    await go('checkout.stripe.com', '/?p=fal%20-%20Features%20%26%20Labels%2C%20Inc.&a=10.00');
+    const st = await buy('Pay');
+    check('stripe, approved for fal.ai: its Stripe checkout for $10 passes and commits (12/27 14:44)', !errOf(st) && (st.result ?? st).moneyGuard?.commit === true && (await paid()) === 1, JSON.stringify(st).slice(0, 400));
+    TOKEN = null;
+  }
 
   // ── BofA Zelle look-alike (HO-261216-190430) ──
   const ZB = `http://secure.bankofamerica.com:${PORT}`;

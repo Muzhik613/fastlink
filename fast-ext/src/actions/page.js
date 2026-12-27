@@ -3185,6 +3185,7 @@ async function runPageAction(action, args) {
   // service worker sends trusted input there. → { refused } | { ok, note }.
   if (action === '__money_probe') {
     let el = null;
+    if (args.shows) return MONEY && MONEY.approval ? CM.moneyShows(document, MONEY.approval) : { payee: false, amount: false };   // moneyGuard.js hostedCheck
     if (args.pageOnly) {   // fast_evaluate: is this a money page, or does it hold any money action?
       if (CM.isMoneyPage(document)) return { moneyPage: true };
       let n = 0;

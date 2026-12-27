@@ -82,3 +82,26 @@ test('moneyCall: off without config; the token and any caller __money are consum
   assert.equal(on.args.__money.approval, null);
   assert.match(on.args.__money.why, /malformed/);
 });
+
+// job 1819: a store's approval also covers its Stripe checkout, once that tab's top page names the payee and the amount
+test('a store\'s approval on checkout.stripe.com passes only when the top page shows the payee and the amount', async () => {
+  const t = mint({ card: 'fal-1', amount: '10', payee: 'fal - Features & Labels, Inc.', site: 'fal.ai', minutes: 30 });
+  const run = async (shows, action = 'fast_click', token = t, url = 'https://checkout.stripe.com/c/pay/cs_1') => {
+    const asked = [];
+    const r = await MG.moneyCall(action, { id: '1', moneyApproval: token }, { config: { keyHex: KEY }, getTab: async () => ({ id: 7, url }),
+      probe: async (id, a) => { asked.push(a); if (shows instanceof Error) throw shows; return shows; } });
+    return { ap: r.args.__money.approval, why: r.args.__money.why, asked };
+  };
+  const ok = await run({ payee: true, amount: true });
+  assert.equal(ok.ap.site, 'fal.ai'); assert.equal(ok.asked[0].shows, true);
+  assert.match((await run({ payee: false, amount: true })).why, /does not show that payee/);
+  assert.match((await run({ payee: true, amount: false })).why, /does not show that amount/);
+  assert.equal((await run(undefined)).ap, null, 'no answer');
+  assert.equal((await run(new Error('gone'))).ap, null, 'the page could not be read');
+  const own = await run(undefined, 'fast_click', t, 'https://fal.ai/dashboard');
+  assert.equal(own.ap.payee, 'fal - Features & Labels, Inc.'); assert.equal(own.asked.length, 0, 'the store itself: page.js judges');
+  assert.match((await run({ payee: true, amount: true }, 'fast_click', tok())).why, /is for bankofamerica\.com/, 'a bank approval never does');
+  const sheet = (shows) => MG.moneySheet('fast_click', { moneyApproval: t }, { config: { keyHex: KEY }, getTab: async () => ({ id: 7, url: 'https://checkout.stripe.com/x' }), probe: async () => shows });
+  assert.equal((await sheet({ payee: false, amount: true })).code, 'money_guard');
+  assert.equal((await sheet({ payee: true, amount: true })).error, undefined);
+});

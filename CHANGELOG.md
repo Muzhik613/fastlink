@@ -11,6 +11,16 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-27 — extension 0.4.84: the store itself is the payee on its own site (money guard, job 1819)
+- **What (`cardMask.js`, `moneyGuard.js`, operator build only):**
+  - `payeeIsStore`: on the approved store's own site, a payee that carries the site's brand ("fal - Features & Labels, Inc." on fal.ai) counts as shown when the page names no company. The exact amount is still required. Never on a bank, a payment provider or a platform that hosts other payees (`PLATFORM_HOSTS`: donation sites, marketplaces); a payee without the brand must be named on the page as before.
+  - A store's approval also covers its Stripe checkout (`HOSTED_CHECKOUT`), once that tab's top page names the payee (whole words) and shows the amount (`hostedCheck`). A bank's approval never does.
+  - Stricter: a button that states an amount ("Purchase $25.00") passes only for the approved one, whatever other prices the page lists, and is never "a step before its amount".
+- **Why:** Papa's fal.ai $10 (12/27): refused at 14:48 (approval on checkout.stripe.com, charged inside fal.ai) and 14:57 (the dialog names no payee).
+- **Verified:** unit 151/151, e2e-money 63/63 (new: the fal dialog, $25 with $10 listed, a wrong payee, Stripe checkout of fal / of another merchant / of another amount), e2e-cardmask 29/29, e2e-paygate 15/15.
+- **Feed:** not released there (stays 0.4.83): the money guard is off in every other build.
+- **Open:** a pay button whose words the guard does not know ("subscribe · $5.00", Sync.so 12/25) is not judged at all, so it needs no approval and leaves no SPENT line.
+
 ## 2026-12-23 — relay: a secretRef from an old helper is refused by name (HO-261223-100051-jmy5, HO-261223-100102-tkxw)
 - **What:** `fastlink-relay/src/mcp.js` refuses any call whose args (fields and batch steps too) still hold `secretRef`, with code `secret_ref_old_helper` and "/mcp reconnect". Nothing reaches the browser.
 - **Verified / live:** relay tests 135/135; the real 2.0.6 helper against the live relay gets the refusal 3/3. Relay b19fc62c (rollback e388e351, tag relay-rollback-e388e351-pre-secretref-guard). 0.4.83 + helper 2.0.8 are on Papa's Mac: dummy fill passed, wrong site refused, no password prompt (alex-mac, 10:00).

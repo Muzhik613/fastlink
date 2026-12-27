@@ -252,18 +252,65 @@
     return new RegExp(`(?<![\\d.,])${grouped}${cents === '00' ? '(?:\\.00)?' : `\\.${cents}`}(?![\\d]|[.,]\\d)`);
   }
   const normWs = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  // ── the store is the payee (job 1819) ──
+  // fal.ai's "Purchase $10.00" dialog names no company, so an approval for "fal - Features & Labels, Inc." on fal.ai
+  // was refused as "the payee differs". On the approved store's OWN site, a payee that carries the site's brand ("fal"
+  // on fal.ai, "Home Depot" on homedepot.com) is shown by being there. Never on a bank or a payment provider (the money
+  // goes to somebody else), and a payee without the brand (a cause on a donation site, a seller on a marketplace) must
+  // still be named on the page.
+  const HOSTED_CHECKOUT = ['checkout.stripe.com', 'buy.stripe.com', 'invoice.stripe.com'];
+  // Sites where the money goes to somebody the site only hosts: being there says nothing about the payee.
+  const PLATFORM_HOSTS = [
+    'thechesedfund.com', 'gofundme.com', 'charidy.com', 'causematch.com', 'givebutter.com', 'givelively.org', 'zeffy.com',
+    'donorbox.org', 'classy.org', 'raisethon.com', 'ebay.com', 'etsy.com', 'airbnb.com', 'vrbo.com', 'patreon.com',
+    'kickstarter.com', 'indiegogo.com', 'buymeacoffee.com', 'ko-fi.com', 'eventbrite.com', 'facebook.com', 'taskrabbit.com',
+    'thumbtack.com', 'upwork.com', 'fiverr.com', 'cash.app', 'square.site', 'myshopify.com',
+  ];
+  const plain = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '');
+  // the site's brand: its registrable name without the ending (www.fal.ai → fal, shop.example.co.uk → example)
+  function siteBrand(site) {
+    const l = String(site || '').toLowerCase().split('.').filter(Boolean);
+    if (l.length < 2 || /^\d+$/.test(l[l.length - 1])) return '';
+    const tail = l.length > 2 && l[l.length - 1].length === 2 && /^(?:co|com|org|net|gov|edu|ac)$/.test(l[l.length - 2]) ? 2 : 1;
+    return plain(l[l.length - tail - 1]);
+  }
+  const storeSite = (site) => !!site && !hostIn(site, BANK_HOSTS) && !hostIn(site, PAYMENT_HOSTS) && !hostIn(site, PLATFORM_HOSTS);
+  function payeeIsStore(payee, site) {
+    const brand = storeSite(site) ? siteBrand(site) : '';
+    if (!brand) return false;
+    const whole = plain(payee);
+    return whole === brand || String(payee || '').split(/[^\p{L}\p{N}]+/u).some((w) => plain(w) === brand)
+      || (brand.length >= 5 && whole.startsWith(brand));
+  }
+  // A store's approval also covers its processor's hosted checkout (moneyGuard.js), where the page must NAME the payee.
+  const isHostedCheckout = (host, site) => hostIn(String(host || '').toLowerCase(), HOSTED_CHECKOUT) && storeSite(site);
+  const saysWord = (text, w) => !!w && new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(text);
   // Does the element's document show the approved payment: the payee's name and the amount (text or an amount field)?
   function moneyShows(doc, approval) {
     const text = docText(doc) + ' ' + amountFields(doc).map((f) => String(f.value || '')).join(' ');
     const re = amountRe(approval && approval.amount);
-    const payee = normWs(approval && approval.payee);
-    return { payee: !!payee && normWs(text).includes(payee), amount: !!re && re.test(text.replace(/\$\s+/g, '$')) };
+    const payee = normWs(approval && approval.payee), site = String((approval && approval.site) || '');
+    let host = '';
+    try { host = String(doc.location.hostname || '').toLowerCase(); } catch {}
+    const amount = !!re && re.test(text.replace(/\$\s+/g, '$'));
+    const isStore = !!payee && payeeIsStore(approval.payee, site);
+    // another merchant's page on the same processor may hold the payee's letters inside a word: whole words only
+    if (isHostedCheckout(host, site)) return { payee: saysWord(normWs(text), payee) || (isStore && saysWord(normWs(text), siteBrand(site))), amount };
+    return { payee: !!payee && (normWs(text).includes(payee) || (isStore && hostIn(host, [site]))), amount };
+  }
+  // The control's own words state amounts ("Purchase $25.00") and none is the approved one: that button pays something
+  // else, whatever other prices the page lists.
+  const amountsIn = (words) => String(words || '').replace(/\$\s+/g, '$').match(/\$\d[\d,]*(?:\.\d+)?/g);
+  function namesOtherAmount(words, amount) {
+    const said = amountsIn(words), re = amountRe(amount);
+    return !!said && !!re && !said.some((x) => re.test(x));
   }
   // The money guard's verdict on activating `el`. `money` = { approval: {amount, payee, card} | null, committed, why }
   // from the service worker. → null (not a money action) | { allow, commit?, note, hit } | { refuse, why, hit }.
   //   no approval                      → refused
   //   committed (approved payment confirmed in the last 10 min) → allowed (a code / final confirm step), unless the
   //                                    page stages another amount (a new payment) → refused
+  //   its own words name another amount → refused
   //   the page shows payee AND amount  → allowed; this click commits the approval (it is spent 10 min later)
   //   no amount on the page yet (opening the flow, picking the recipient: "Send a Wire/ACH", Zelle's "Pay") → allowed
   //   an amount on the page, not this payee + amount → refused: this page is not the approved payment
@@ -278,9 +325,11 @@
       if (paymentStaged(hit.control.ownerDocument) && !s.amount) return { refuse: true, hit, why: `the approved payment (${ap.amount} to ${ap.payee}) was already made; this page stages another amount` };
       return { allow: true, hit, commit: false, note: 'a confirm step of the approved payment' };
     }
+    if (namesOtherAmount(hit.words, ap.amount)) return { refuse: true, hit, why: `the approved payment is ${ap.amount} to ${ap.payee}; this control names another amount` };
     if (s.payee && s.amount) return { allow: true, hit, commit: true, note: 'the approved payment' };
-    if (!paymentStaged(hit.control.ownerDocument)) return { allow: true, hit, commit: false, note: 'a step of the approved payment before its amount' };
-    return { refuse: true, hit, why: `this page does not show the approved payment (${ap.amount} to ${ap.payee}${s.payee ? '; the amount differs' : s.amount ? '; the payee differs' : ''})` };
+    // a button that states an amount is the payment itself, never a step before it
+    if (!amountsIn(hit.words) && !paymentStaged(hit.control.ownerDocument)) return { allow: true, hit, commit: false, note: 'a step of the approved payment before its amount' };
+    return { refuse: true, hit, why: `this page does not show the approved payment (${ap.amount} to ${ap.payee}${s.payee ? '; the amount differs' : s.amount ? '; the payee is not named on it' : ''})` };
   }
 
   const maskFor = (kind) => (kind === 'password' ? PASSWORD_MASK : CARD_MASK);
@@ -353,7 +402,7 @@
   const api = Object.freeze({
     CARD_MASK, PASSWORD_MASK, NUMBER_MASK, REQUEST_MASK, PAYMENT_HOSTS: Object.freeze(PAYMENT_HOSTS.slice()),
     isPaymentUrl, inPaymentFrame, fieldKind, maskValue, holdsCardField, redactText, redactDeep, redactBody, luhn,
-    isPayControl, docIsCheckout, isMoneyPage, moneyAction, moneyShows, moneyVerdict, amountRe, paymentStaged,
+    isPayControl, docIsCheckout, isMoneyPage, moneyAction, moneyShows, moneyVerdict, amountRe, paymentStaged, payeeIsStore, isHostedCheckout,
     source: `(${installCardMask.toString()})();`,
   });
   try {
