@@ -11,6 +11,12 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-27 — extension 0.4.85: a subscribe button at a checkout is a payment (money guard, job 1819)
+- **What:** `cardMask.js` `subscribes`: Subscribe / Upgrade / Renew / Reactivate / Join / Become a member / Start (get, try) … plan, trial, subscription, membership need a money approval when the page is a checkout (a card field, a VISIBLE payment-provider frame, Stripe's hosted checkout, or a stated total due). Elsewhere (a price list, a newsletter box) they stay free. An approved one always spends the approval. Operator build only; not on the feed.
+- **Why:** Sync.so 12/25: "subscribe · $5.00" charged a card with no approval check and no SPENT line. Closes the "Open" line of 0.4.84.
+- **Verified:** unit 153/153, e2e-money 67/67 (new: Sync.so-like page), e2e-cardmask 29/29, e2e-paygate 15/15.
+- **Limits:** a one-click upgrade on a saved card, on a page that shows neither a card form nor a total due, is not recognized.
+
 ## 2026-12-27 — extension 0.4.84: the store itself is the payee on its own site (money guard, job 1819)
 - **What (`cardMask.js`, `moneyGuard.js`, operator build only):**
   - `payeeIsStore`: on the approved store's own site, a payee that carries the site's brand ("fal - Features & Labels, Inc." on fal.ai) counts as shown when the page names no company. The exact amount is still required. Never on a bank, a payment provider or a platform that hosts other payees (`PLATFORM_HOSTS`: donation sites, marketplaces); a payee without the brand must be named on the page as before.

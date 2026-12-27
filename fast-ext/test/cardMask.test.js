@@ -196,3 +196,24 @@ test('the store\'s approval on Stripe\'s checkout: the page must name the payee'
   assert.equal(CM.isHostedCheckout('js.stripe.com', 'fal.ai'), false);
   assert.equal(CM.isHostedCheckout('checkout.stripe.com.evil.example', 'fal.ai'), false);
 });
+
+// ── subscriptions (job 1819) ──
+test('subscribe / upgrade / start trial need an approval at a checkout, and only there', () => {
+  const none = (page) => CM.moneyVerdict(payPage(page), { approval: null, why: 'no money approval for this session' });
+  const due = 'Hobbyist\nTotal due today $5.00', host = 'sync.so';
+  for (const button of ['subscribe · $5.00', 'Upgrade', 'Upgrade to Pro', 'Renew', 'Join', 'Start plan', 'Start my free trial', 'Start 7-day trial', 'Get the Pro plan', 'Become a member', 'Confirm and pay']) {
+    assert.equal(none({ host, text: due, button })?.refuse, true, button);
+    assert.equal(none({ host: 'checkout.stripe.com', text: 'Acme', button })?.refuse, true, button + ' on Stripe');
+  }
+  for (const button of ['Subscribe', 'Upgrade', 'Upgrade to Pro $19', 'Start free trial', 'Join']) assert.equal(none({ host, text: 'Pricing\nPro $19 / month', button }), null, button + ' on a price list');
+  for (const button of ['Unsubscribe', 'Cancel subscription', 'Manage plan', 'Getting started', 'Plan details', 'Joined']) assert.equal(none({ host, text: due, button }), null, button);
+});
+test('an approved subscription passes and is spent; another price or payee is refused', () => {
+  const ap = { card: 's-1', amount: 5, payee: 'Sync.so (Synchronicity Labs Inc.)', site: 'sync.so' }, host = 'sync.so', due = 'Hobbyist\nTotal due today $5.00';
+  assert.equal(verdict({ host, text: due, button: 'subscribe · $5.00' }, ap).commit, true);
+  assert.equal(verdict({ host, text: due, button: 'Subscribe' }, ap).commit, true);
+  assert.match(verdict({ host, text: 'Total due today $19.00', button: 'Subscribe' }, ap).why, /amount differs/);
+  assert.match(verdict({ host, text: due, button: 'subscribe · $19.00' }, ap).why, /another amount/);
+  assert.match(verdict({ host, text: due, button: 'Subscribe' }, { ...ap, payee: 'Bob Smith' }).why, /payee is not named/);
+  assert.equal(verdict({ host, text: 'It will be charged to your card on file', button: 'Start trial' }, ap).commit, true, 'no price shown: still spent');
+});

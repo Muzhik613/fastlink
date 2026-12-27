@@ -76,6 +76,11 @@ const WPAGE = (host, u) => {
   if (/^mail\.google\.com/.test(host)) return page(`<div role=dialog aria-label="New Message"><input aria-label="To recipients" value="rabbi@example.org">
 <input aria-label="Subject" value="Zelle payment for Pinchas"><div contenteditable=true role=textbox aria-label="Message Body">${MSG} Amount $720.</div>
 <div role=button tabindex=1 onclick="window.gs=(window.gs||0)+1">Send</div></div>`);
+  // Sync.so's subscribe (12/25): a Stripe card frame beside "subscribe · $5.00"; /prices keeps only Stripe's 1px frame
+  if (/^sync\.so/.test(host)) return page(q.pathname === '/prices'
+    ? '<h1>Pricing</h1><p>Hobbyist $5.00 / month</p><iframe src="http://js.stripe.com/x" style="width:1px;height:1px"></iframe><button onclick="window.fb=(window.fb||0)+1">Subscribe</button>'
+    : `<h1>Hobbyist</h1><p>$5.00 per month</p><iframe src="http://js.stripe.com/x" style="width:400px;height:60px"></iframe><button onclick="window.fb=(window.fb||0)+1">subscribe · $5.00</button>
+<footer><form onsubmit="event.preventDefault();window.nw=(window.nw||0)+1"><input type=email aria-label="Your email"><button type=submit>Join newsletter</button></form></footer>`);
   // fal.ai's quick buy (12/27 14:57): the dialog names no company. Stripe's checkout names the merchant.
   if (/^fal\.ai/.test(host)) return page(`<h1>Credits</h1><p>Balance $0.25</p><ul><li>$10</li><li>$25</li></ul><div role=dialog><h2>Confirm credit purchase</h2>
 <p>You are about to purchase $${q.searchParams.get('a')} in credits. This will be charged to your payment method on file.</p>
@@ -84,7 +89,7 @@ const WPAGE = (host, u) => {
 <button id=buy onclick="window.fb=(window.fb||0)+1">Pay</button><button onclick="window.nl=(window.nl||0)+1">Pay without Link</button>`);
   return null;
 };
-const srv = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(WPAGE(req.headers.host || '', req.url) ?? ZPAGE(req.url) ?? PAGE(req.url)); });
+const srv = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(WPAGE(req.headers.host || '', req.url) ?? ZPAGE(req.url) ?? PAGE(req.url)); });
 const wss = new WebSocketServer({ noServer: true });
 srv.on('upgrade', (req, sock, head) => wss.handleUpgrade(req, sock, head, (ws) => wss.emit('connection', ws, req)));
 srv.listen(PORT);
@@ -118,7 +123,7 @@ const check = (name, ok, detail = '') => { results.push([name, ok]); log(ok ? 'P
 
 const udd = mkdtempSync(path.join(tmpdir(), 'fl-money-'));
 const chrome = spawn(CHROME, [`--user-data-dir=${udd}`, `--load-extension=${EXT}`, `--disable-extensions-except=${EXT}`, `--remote-debugging-port=${CDP}`,
-  `--host-resolver-rules=MAP secure.bankofamerica.com 127.0.0.1, MAP web.whatsapp.com 127.0.0.1, MAP mail.google.com 127.0.0.1, MAP fal.ai 127.0.0.1, MAP checkout.stripe.com 127.0.0.1`, '--headless=new', '--no-sandbox', '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  `--host-resolver-rules=MAP secure.bankofamerica.com 127.0.0.1, MAP web.whatsapp.com 127.0.0.1, MAP mail.google.com 127.0.0.1, MAP fal.ai 127.0.0.1, MAP sync.so 127.0.0.1, MAP js.stripe.com 127.0.0.1, MAP checkout.stripe.com 127.0.0.1`, '--headless=new', '--no-sandbox', '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
 
 try {
   let sw;
@@ -266,6 +271,15 @@ try {
     await go('checkout.stripe.com', '/?p=fal%20-%20Features%20%26%20Labels%2C%20Inc.&a=10.00');
     const st = await buy('Pay');
     check('stripe, approved for fal.ai: its Stripe checkout for $10 passes and commits (12/27 14:44)', !errOf(st) && (st.result ?? st).moneyGuard?.commit === true && (await paid()) === 1, JSON.stringify(st).slice(0, 400));
+    TOKEN = null;
+    await go('sync.so', '/prices');
+    check('subscribe on a price list (only Stripe\'s 1px frame) is free', !errOf(await buy('Subscribe')) && (await paid()) === 1);
+    await go('sync.so', '/');
+    check('subscribe beside a card frame, no approval: refused (Sync.so 12/25)', refused(await buy('subscribe · $5.00')) && (await paid()) === 0);
+    check('a newsletter box on the same page is free', !errOf(await buy('Join newsletter')) && (await pev('window.nw||0')) === 1);
+    TOKEN = mint({ card: 'sync-1', amount: '5', payee: 'Sync.so', site: 'sync.so', minutes: 30 });
+    const sy = await buy('subscribe · $5.00');
+    check('subscribe, approved $5: passes and is spent', !errOf(sy) && (sy.result ?? sy).moneyGuard?.commit === true && (await paid()) === 1, JSON.stringify(sy).slice(0, 400));
     TOKEN = null;
   }
 

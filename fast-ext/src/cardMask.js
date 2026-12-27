@@ -226,6 +226,30 @@
     ? [attr(c, 'aria-label'), attr(c, 'placeholder'), attr(c, 'title')]
     : [attr(c, 'aria-label'), tagOf(c) === 'INPUT' ? c.value : (c.innerText || c.textContent), attr(c, 'title')])
     .map((x) => String(x || '').replace(/\s+/g, ' ').trim()).filter(Boolean).join(' ').slice(0, 300);
+  // ── subscriptions (job 1819): "subscribe · $5.00" on Sync.so (12/25) charged a card with no approval and no record ──
+  // These words alone move nothing (a newsletter, an "Upgrade" link to the prices), so they count only at a checkout: a
+  // card field or a visible payment frame on the page, a hosted checkout, or a stated total due.
+  const SUBSCRIBE_RE = /\b(?:subscribe|upgrade|renew|reactivate|join|become\s+a\s+member|activate\s+(?:my\s+|your\s+)?(?:plan|membership|subscription)|(?:start|begin|get|try)\b[^\n]{0,30}?\b(?:plan|trial|subscription|membership))\b/i;
+  const DUE_RE = /\b(?:due\s+(?:today|now)|total\s+due|charged\s+to\s+(?:your|the)\b)/i;
+  function payFrameShows(doc) {
+    try {
+      return Array.from(doc.querySelectorAll('iframe')).some((f) => {
+        if (!isPaymentUrl(f.src)) return false;
+        const r = f.getBoundingClientRect();   // Stripe also keeps 1px helper frames on every page of a site
+        return r.width >= 100 && r.height >= 20;
+      });
+    } catch { return false; }
+  }
+  const emailOnlyForm = (form) => { try { return !!form && !Array.from(form.querySelectorAll('input,select,textarea')).some((f) => fieldKind(f) === 'card') && !payFrameShows(form) && !!form.querySelector('input[type=email],input[name*=email i]'); } catch { return false; } };
+  function subscribes(c, words, form) {
+    if (words.length > 120 || !SUBSCRIBE_RE.test(words)) return false;
+    const doc = c.ownerDocument;
+    let host = '';
+    try { host = String(doc.location.hostname || '').toLowerCase(); } catch {}
+    if (hostIn(host, HOSTED_CHECKOUT)) return true;
+    if (!amountsIn(words) && emailOnlyForm(form)) return false;   // a newsletter box in a checkout page's footer
+    return docIsCheckout(doc) || payFrameShows(doc) || DUE_RE.test(docText(doc));
+  }
   // → { control, words, why } when activating `el` (a control, anything inside one, or a FORM submitted by Enter) moves money
   function moneyAction(el) {
     if (!el || el.nodeType !== 1) return null;
@@ -238,6 +262,8 @@
     if (MONEY_ACTION_RE.test(words)) return { control: c, words, why: 'its words move money' };
     let form = null;
     try { form = c.form || c.closest('form'); } catch {}
+    // before the sign-in rule: "create your account and start the trial" holds a password and a card
+    if (subscribes(c, words, form)) return { control: c, words, why: 'a subscribe / start-plan button at a checkout', pays: true };
     if ((SIGN_IN_RE.test(words) || signInForm(form)) && !paymentStaged(c.ownerDocument)) return null;
     if (isPayControl(c)) return { control: c, words, why: 'a pay / place-order control' };
     if (words.length <= 40 && BARE_COMMIT_RE.test(words) && isMoneyPage(c.ownerDocument)) return { control: c, words, why: 'a commit button on a money page' };
@@ -327,6 +353,10 @@
     }
     if (namesOtherAmount(hit.words, ap.amount)) return { refuse: true, hit, why: `the approved payment is ${ap.amount} to ${ap.payee}; this control names another amount` };
     if (s.payee && s.amount) return { allow: true, hit, commit: true, note: 'the approved payment' };
+    // a subscribe button at a checkout is the payment itself: with no price in sight the approval is spent on it, with
+    // other prices only it is refused
+    if (hit.pays && !s.amount && !amountsIn(docText(hit.control.ownerDocument))) return { allow: true, hit, commit: true, note: 'the approved payment (a subscription; the page states no price)' };
+    if (hit.pays) return { refuse: true, hit, why: `this page does not show the approved payment (${ap.amount} to ${ap.payee}; ${s.amount ? 'the payee is not named on it' : 'the amount differs'})` };
     // a button that states an amount is the payment itself, never a step before it
     if (!amountsIn(hit.words) && !paymentStaged(hit.control.ownerDocument)) return { allow: true, hit, commit: false, note: 'a step of the approved payment before its amount' };
     return { refuse: true, hit, why: `this page does not show the approved payment (${ap.amount} to ${ap.payee}${s.payee ? '; the amount differs' : s.amount ? '; the payee is not named on it' : ''})` };
