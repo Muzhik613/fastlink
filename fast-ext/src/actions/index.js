@@ -1,6 +1,7 @@
 import { handleTabAction, getTargetTab, getTargetTabId } from './tab.js';
 import { showCallDetails, extraActions, moneyGuard } from '../callHooks.js';
 import { guarded } from './leaveGuard.js';
+import { drawIfHidden, drawnWait } from './drawTab.js';
 import { takeScreenshot }  from './screenshot.js';
 import { getText }         from './text.js';
 import { clickXY, typeText, wheelScroll, focusedFrame } from './input.js';
@@ -297,7 +298,12 @@ async function runOne(action, args) {
   // inside them, results come back in top-page space
   if (action === 'fast_snapshot') {
     const a = args || {};
-    return capRead(await snapshotWithFrames(await frameCtx(a.tabId), a), a.full ? READ_MAX_FULL : READ_MAX, { full: !!a.full });
+    const ctx = await frameCtx(a.tabId);
+    await drawIfHidden(ctx.tabId);
+    let r = await snapshotWithFrames(ctx, a);
+    // a named frame that is not there, in a tab nobody sees: it may be waiting to be drawn
+    if (a.frame && r?.error && await drawIfHidden(ctx.tabId, { force: true })) r = await snapshotWithFrames(ctx, a);
+    return capRead(r, a.full ? READ_MAX_FULL : READ_MAX, { full: !!a.full });
   }
   if (action === 'fast_key_press') {
     const ctx = await frameCtx(args.tabId);
@@ -307,11 +313,11 @@ async function runOne(action, args) {
   }
   if (action === 'fast_secret_key') return secretBox.issue(args);
   if (action === 'fast_fill' && hasSecret(args)) { const ctx = await frameCtx(args.tabId); return withAppeared(ctx, await fillSecrets(args, { ctx, act: actWithFrames })); }
-  if (FRAME_AWARE.has(action)) { const ctx = await frameCtx(args.tabId); return withAppeared(ctx, await actWithFrames(ctx, action, args)); }
+  if (FRAME_AWARE.has(action)) { const ctx = await frameCtx(args.tabId); await drawIfHidden(ctx.tabId); return withAppeared(ctx, await actWithFrames(ctx, action, args)); }
   // fast_scroll {frame}: scroll inside one visible frame (its document or a scroller in it)
   if (action === 'fast_scroll' && args?.frame) return inNamedFrame(await frameCtx(args.tabId), 'fast_scroll', args);
   // fast_wait {frame}: a wait scoped to one visible frame (text or selector)
-  if (action === 'fast_wait' && args?.frame) { const ctx = await frameCtx(args.tabId); return withAppeared(ctx, await inNamedFrame(ctx, 'fast_wait', args)); }
+  if (action === 'fast_wait' && args?.frame) { const ctx = await frameCtx(args.tabId); await drawIfHidden(ctx.tabId); return withAppeared(ctx, await inNamedFrame(ctx, 'fast_wait', args)); }
   if (action === 'fast_wait' && args?.text && !args?.selector) {
     // A text wait searches the top document (page.js) AND every rendered
     // sub-frame, cross-origin included (frames.js). With networkIdle/domready
@@ -320,7 +326,7 @@ async function runOne(action, args) {
     const idle = !!(args.networkIdle || args.domready);
     const a = { ...args, timeoutMs: args.timeoutMs || (idle ? 10000 : 5000) };
     const ctx = await frameCtx(a.tabId);
-    let r = await waitTextAnyFrame(a, () => injectPageAction('fast_wait', a), { cancelTop: () => cancelPageWaits(ctx.tabId) });
+    let r = await drawnWait(ctx.tabId, a.timeoutMs, () => waitTextAnyFrame(a, () => injectPageAction('fast_wait', a), { cancelTop: () => cancelPageWaits(ctx.tabId) }));
     r = await withFrameHitSnapshot(ctx, r, a);   // a hit in a frame carries that frame's items
     if (idle && r && typeof r === 'object' && !r.error) { const pending = await pendingNow(ctx.tabId); r = { ...r, networkIdle: pending === 0, pending }; }
     return withAppeared(ctx, r);
@@ -334,7 +340,7 @@ async function runOne(action, args) {
     }
     return waitForNetworkIdle(args);
   }
-  if (action === 'fast_wait' && args?.selector) return withSelectorFrameHint(await frameCtx(args.tabId), await injectPageAction(action, args), args.selector);
+  if (action === 'fast_wait' && args?.selector) { const ctx = await frameCtx(args.tabId); return withSelectorFrameHint(ctx, await drawnWait(ctx.tabId, args.timeoutMs, () => injectPageAction(action, args)), args.selector); }
   if (PAGE_ACTIONS.has(action))     return injectPageAction(action, args);
   return { error: `Unknown action: ${action}` };
 }
@@ -369,6 +375,7 @@ const FRAME_AWARE = new Set(['fast_click', 'fast_fill', 'fast_select_option']);
 // action carries, visible frames' items included, so the first read is not a separate call.
 // The snapshot reads the tab the action landed on (r.tabId), not the global target.
 async function withLandedSnapshot(r, args) {
+  if (r && typeof r === 'object' && !r.error && typeof r.tabId === 'number') await drawIfHidden(r.tabId);
   if (!r || typeof r !== 'object' || r.error || args.noSnapshot === true || args.noSnapshot === 'true') return r;
   const snap = await snapshotWithFrames(await frameCtx(r.tabId), { autoCap: true, ...(args.full ? { full: true } : {}), ...(typeof args.limit === 'number' ? { limit: args.limit } : {}) });
   if (!snap || snap.error) return r;

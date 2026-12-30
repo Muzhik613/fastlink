@@ -138,12 +138,21 @@
     if (form) { try { for (const f of form.querySelectorAll('input,select,textarea')) if (fieldKind(f) === 'card') return true; } catch {} }
     return false;
   }
+  // querySelectorAll that also enters open shadow roots, nested ones too (Primer mounts its card frames there).
+  function deepAll(root, sel) {
+    const out = [], roots = [root];
+    for (let r = 0; r < roots.length; r++) {
+      out.push(...roots[r].querySelectorAll(sel));
+      for (const el of roots[r].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
+    }
+    return out;
+  }
   // Does this document hold a card field, or is it a payment provider's frame?
   function docIsCheckout(doc) {
     try {
       const w = doc.defaultView;
       if (w && w !== w.top && isPaymentUrl(doc.location.href)) return true;
-      for (const f of doc.querySelectorAll('input,select,textarea')) if (fieldKind(f) === 'card') return true;
+      for (const f of deepAll(doc, 'input,select,textarea')) if (fieldKind(f) === 'card') return true;
     } catch {}
     return false;
   }
@@ -232,18 +241,9 @@
   // card field or a visible payment frame on the page, a hosted checkout, or a stated total due.
   const SUBSCRIBE_RE = /\b(?:subscribe|upgrade|renew|reactivate|join|become\s+a\s+member|activate\s+(?:my\s+|your\s+)?(?:plan|membership|subscription)|(?:start|begin|get|try)\b[^\n]{0,30}?\b(?:plan|trial|subscription|membership))\b/i;
   const DUE_RE = /\b(?:due\s+(?:today|now)|total\s+due|charged\s+to\s+(?:your|the)\b)/i;
-  // The iframes under `root`, those inside open shadow roots too (Primer mounts its card frames there).
-  function framesIn(root) {
-    const out = [], roots = [root];
-    for (let r = 0; r < roots.length; r++) {
-      out.push(...roots[r].querySelectorAll('iframe'));
-      for (const el of roots[r].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
-    }
-    return out;
-  }
   function payFrameShows(doc) {
     try {
-      return framesIn(doc).some((f) => {
+      return deepAll(doc, 'iframe').some((f) => {
         if (!isPaymentUrl(f.src)) return false;
         const r = f.getBoundingClientRect();   // Stripe also keeps 1px helper frames on every page of a site
         return r.width >= 100 && r.height >= 20;
@@ -441,7 +441,7 @@
 
   const api = Object.freeze({
     CARD_MASK, PASSWORD_MASK, NUMBER_MASK, REQUEST_MASK, PAYMENT_HOSTS: Object.freeze(PAYMENT_HOSTS.slice()),
-    isPaymentUrl, inPaymentFrame, fieldKind, maskValue, holdsCardField, redactText, redactDeep, redactBody, luhn,
+    isPaymentUrl, isMessagingHost: (h) => hostIn(String(h || '').toLowerCase(), MESSAGING_HOSTS), inPaymentFrame, fieldKind, maskValue, holdsCardField, redactText, redactDeep, redactBody, luhn,
     isPayControl, docIsCheckout, isMoneyPage, moneyAction, moneyShows, moneyVerdict, amountRe, paymentStaged, payeeIsStore, isHostedCheckout,
     source: `(${installCardMask.toString()})();`,
   });

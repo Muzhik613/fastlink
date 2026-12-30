@@ -11,6 +11,19 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-29 — extension 0.4.87: the money guard sees inside shadow DOM; frames that share one src (job 2349)
+- **What (on top of 0.4.86):**
+  - `page.js` `__money_probe`: a coordinate click is judged by every element on the way down through open shadow roots, not by the outer host alone; the focused element (typed newline) is followed into shadow roots too. So a "Place order" inside a web component needs its approval by x/y as it already did by `fast_click`, and a point or a newline on an embedded frame in a shadow root of a money page is refused, as in the light DOM.
+  - `cardMask.js` `docIsCheckout`: card fields inside shadow roots make the page a checkout (`deepAll`, shared with `payFrameShows`).
+  - `frames.js` `matchByUrl`: rendered iframes claim their browser frame in document order. In priority order (largest first), siblings with one identical src got each other's frame id: wrong boxes, and a value typed into the wrong field.
+  - `input.js`: with focus inside a frame the clicked point always decides (hover goes stale there): a placeholder drawn over a hosted field counts as the field, a click outside the frame does not.
+  - `handoff.js`: the captcha crop also finds iframes in open shadow roots.
+  - new `drawTab.js`: a tab nobody sees (inactive tab, minimized window) is drawn by a throwaway CDP capture before it is read or acted on, so components that mount after a requestAnimationFrame (primer-js) are there. Once per document at the landing or first read; again when the page changed and is built of web components or the debugger is open anyway; always once when a named frame is missing; a text / selector wait also half way. Never on mail and chat sites (`MESSAGING_HOSTS`): drawing can mark messages as read. The tab is not activated. Costs ~0.2 s, ~1 s when frames appear; Chrome's "debugging" bar can show briefly at a landing.
+  - `page.js`: autofill copies kept off the page (aria-hidden, tabindex -1, unreachable by scrolling) are no longer listed or matched; a digits-only value the page shows with a slash ("1230" → "12 / 30") is verified.
+- **Why:** measured on 0.4.86-operator: "Place order" in a shadow root, clicked by x/y without an approval, went through; with identical srcs the CVV landed in the card number field; force typed into a frame field after a click on the page's heading.
+- **Verified:** new `e2e-shadowpay.mjs` 26/26 and 9/9 (operator build: no approval, wrong amount, approved amount); new `e2e-undrawn.mjs` 12/12, headless and in a real window (before: 4/11); e2e-primer 15/15, also with Primer's real page and in a background tab; money 67/67, cardmask 29/29, paygate 15/15, blankframe 30/30, shadow 12/12, leave 10/10, secretref 18/18, select 5/5, session-tabs 10/10, tab-guard 13/13, watch 37/37, iframe 30/31 (`/nx`, stale since 0.4.74), unit 160/160. handoff 7/7, its drag test failed once in 9 runs under load.
+- **Limits:** a component that arrives while a fast_fill is already waiting is drawn at the next call. A minimized window and the real primer-js page were not in the tests. `sheet.js` (the Google Pay sheet) still skips shadow roots.
+
 ## 2026-12-29 — extension 0.4.86: card frames inside shadow DOM (Primer); fast_type force goes by the clicked point (job 2348)
 - **What:**
   - `frames.js` `frameProbe` also lists iframes inside open shadow roots (nested ones too, 40 ms budget), so snapshot, fill, click, select, wait and `frame:` reach them.

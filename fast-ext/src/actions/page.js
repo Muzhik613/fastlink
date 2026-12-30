@@ -77,6 +77,10 @@ const moneyRefusal = (el, what) => {
     hint: 'STOP: report this to the owner and wait. Never reach the same control another way (its id, a selector, coordinates, a key, page JavaScript): every route is judged by the element itself. A money action needs the owner\'s approval of this exact payment (amount + payee), given to the session when it starts.',
   };
 };
+// A text field put where no scrolling reaches it, hidden from screen readers and from Tab: the copies a hosted
+// card frame keeps for the browser's autofill (Primer: left:-1000%), named like the real fields (job 2348).
+const isDecoyField = (el, rect) => el.tagName === 'INPUT' && el.tabIndex < 0 && el.getAttribute('aria-hidden') === 'true'
+  && !/^(checkbox|radio|file|button|submit|image)$/i.test(el.type || '') && (rect.right + window.scrollX <= 0 || rect.bottom + window.scrollY <= 0);
 // The element Enter / Space would activate: a focused control itself, or a text field's form (implicit submission).
 const keyTarget = (el, key) => {
   if (!el || el.nodeType !== 1) return null;
@@ -1500,6 +1504,7 @@ const serializeSnapshot = async (viewportOnly, opts) => {
     if (entry.weak && !entry.text) continue;   // a script target with no text/title/label: nothing to name it by
     let rect;
     try { rect = el.getBoundingClientRect(); } catch { continue; }
+    if (entry.kind === 'click' && isDecoyField(el, rect)) continue;
     let proxied = false;
     if (!visible(el, rect)) {
       const pr = entry.kind === 'click' ? labelProxyRect(el) : null;
@@ -3197,16 +3202,26 @@ async function runPageAction(action, args) {
     }
     if (typeof args.x === 'number' && typeof args.y === 'number') {
       el = document.elementFromPoint(args.x, args.y);
+      // inside open shadow roots the document names only the outer host: every element on the way down to the
+      // real one is judged (job 2349: a "Place order" in a web component was not, by coordinates)
+      for (let d = 0; el && el.shadowRoot && d < 20; d++) {
+        const inner = el.shadowRoot.elementFromPoint(args.x, args.y);
+        if (!inner || inner === el) break;
+        const g = moneyRefusal(el, args.what || 'action');
+        if (g) return { refused: g };
+        el = inner;
+      }
       // a frame at that point: its document is not judged from here, so a money page refuses it
       if (el && /^(IFRAME|FRAME|OBJECT|EMBED)$/.test(el.tagName) && MONEY && CM.isMoneyPage(document)) {
         return { refused: { error: 'click refused by the money guard: the point is on an embedded frame of a money page, which the guard cannot judge from here. Nothing was done.', code: 'money_guard', hint: 'STOP and report to the owner; click by element (fast_click) if the action is approved.' } };
       }
     } else {
       // the focused element, followed into frames: a frame's own document holds the real focus
-      let f = document.activeElement || document.body;
+      const intoShadow = (e) => { for (let d = 0; e && e.shadowRoot && e.shadowRoot.activeElement && d < 20; d++) e = e.shadowRoot.activeElement; return e; };
+      let f = intoShadow(document.activeElement || document.body);
       for (let d = 0; f && /^(IFRAME|FRAME)$/.test(f.tagName) && d < 8; d++) {
         let inner = null;
-        try { inner = f.contentDocument && (f.contentDocument.activeElement || f.contentDocument.body); } catch { inner = null; }
+        try { inner = f.contentDocument && intoShadow(f.contentDocument.activeElement || f.contentDocument.body); } catch { inner = null; }
         if (!inner) {
           return MONEY ? { refused: { error: `${args.what || 'action'} refused by the money guard: the focus is inside an embedded frame the guard cannot read, so what Enter would submit there cannot be judged. Nothing was typed.`, code: 'money_guard', hint: 'Type the text without a newline, then click the button by element (fast_click with frame). If a money action was refused, STOP and report to the owner.' } } : { ok: true };
         }
@@ -4967,8 +4982,10 @@ async function runPageAction(action, args) {
       const exact = r.kind === 'native-select' ? live.toLowerCase() === expected.toLowerCase()
         : sp.append ? live.endsWith(expected) : live === expected;
       const spaced = !exact && r.kind !== 'native-select' && !sp.append && bare(expected) !== '' && bare(live) === bare(expected);
-      const holds = exact || spaced;
-      const head = { verified: holds, value: outValue(el, String(live).slice(0, 300)), ...(spaced ? { reformatted: 'the page added spaces/dashes' } : {}) };
+      // … or, for a value of digits only, the slash of a date ("1230" → "12 / 30", Primer's expiry field)
+      const slashed = !exact && !spaced && r.kind !== 'native-select' && !sp.append && /^\d+$/.test(bare(expected)) && String(live).includes('/') && String(live).replace(/[\s/-]+/g, '') === bare(expected);
+      const holds = exact || spaced || slashed;
+      const head = { verified: holds, value: outValue(el, String(live).slice(0, 300)), ...(spaced ? { reformatted: 'the page added spaces/dashes' } : slashed ? { reformatted: 'the page added a slash' } : {}) };
       if (!holds) head.reason = `the field now reads ${JSON.stringify(head.value)} instead of the value written — the page reformatted, rejected or reverted it; do not report the written value as set`;
       return head;
     };

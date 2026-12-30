@@ -225,10 +225,14 @@ export async function matchChildFrames(tabId, children, kids) {
 
 // The URL pass of matchChildFrames: exact src, then same origin. Returns the
 // matches, the children left free and the kids left unclaimed. Pure.
+// Elements claim in document order (`ord`), the browser's own order of the children: hosted card
+// fields can share ONE src, and in priority order (largest first) each took a sibling's frame id.
 export function matchByUrl(children, kids) {
   const free = [...(children || [])];
   const out = [], left = [];
-  for (const kid of kids || []) { const c = claimChild(free, kid.src); if (c) out.push({ ...c, kid }); else left.push(kid); }
+  const claimed = new Map();
+  for (const kid of [...(kids || [])].sort((a, b) => (a.ord ?? 0) - (b.ord ?? 0))) { const c = claimChild(free, kid.src); if (c) claimed.set(kid, c); }
+  for (const kid of kids || []) { const c = claimed.get(kid); if (c) out.push({ ...c, kid }); else left.push(kid); }
   return { out, free, left };
 }
 
@@ -344,7 +348,7 @@ function frameProbe(needle, maxKids) {
     try { origin = written ? location.origin : new URL(src).origin; } catch {}
     let idx = -1;
     try { idx = slot.has(el.contentWindow) ? slot.get(el.contentWindow) : -1; } catch {}
-    kids.push({ src, origin, idx, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height),
+    kids.push({ src, origin, idx, ord: i, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height),
       cx: r.left + (el.clientLeft || 0), cy: r.top + (el.clientTop || 0), inView });
   }
   kids.sort((a, b) => (b.inView - a.inView) || (b.w * b.h - a.w * a.h));

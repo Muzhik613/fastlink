@@ -105,6 +105,9 @@ export async function cdp(tabId, method, params, { transient = false } = {}) {
   }
 }
 
+// Is a debugger session open on the tab now (so one more command shows no new bar)?
+export const hasSession = (tabId) => attached.has(tabId);
+
 // Detach a session only transient callers used (no coordinate / screenshot call relies on it),
 // so Chrome's "debugging this browser" bar shows no longer than the action that needed it.
 export async function releaseTransient(tabId) {
@@ -153,15 +156,11 @@ export async function clickXY({ x, y, button, clickCount, tabId: callTabId }) {
   // vocabulary as fast_type's guard. Best-effort: a navigating click tears the
   // frame down mid-probe, and that is simply no focus report.
   try {
-    let f = await probeFocus(tabId);
+    let f = await settleClicked(tabId, await probeFocus(tabId));
     // The click left focus off the field it hit (fb#43, Amazon's customization dialog: focus
     // stayed on the dialog's Close button while the field sat in a same-origin iframe): move
     // it there, as a real mousedown on a field does.
-    let at = null;
-    if (btn === 'left' && (!f.editable || f.underPointer === false) && (at = await focusAtPointIn(tabId, x, y))?.focused) f = await probeFocus(tabId);
-    // Focus is on the very field at the clicked point: hover said otherwise, and hover is wrong here
-    // (no :hover in the frame of a window that is not in front). The point decides.
-    if (f.underPointer === false && at?.focused && at.frameId === f.frameId) f.underPointer = true;
+    if (btn === 'left' && (!f.editable || f.underPointer === false) && (await focusAtPointIn(tabId, x, y))?.focused) f = await settleClicked(tabId, await probeFocus(tabId));
     out.focused = { tag: f.tag, editable: !!f.editable };
     if (f.type) out.focused.type = f.type;
     if (f.label) out.focused.label = f.label;
@@ -178,21 +177,32 @@ export async function clickXY({ x, y, button, clickCount, tabId: callTabId }) {
 }
 
 // tabId → the last coordinate click's point. fast_type {force} asks whether the field that is there
-// now holds focus: true / false, or null when no text field is there (then hover decides). Hover
-// alone is wrong in cross-origin frames: a frame can miss it (Primer card fields, 12-29) or keep it
-// after the pointer went to the next frame.
+// now holds focus: true / false, or null when hover decides (no text field there and focus in the top
+// document, or the point could not be followed). Hover alone is wrong in cross-origin frames: a frame
+// can miss it (Primer card fields, 12-29) or keep it after the pointer went to the next frame. So with
+// focus inside a frame the point always decides: no field there counts only when it is drawn over the
+// focused one (`over`: a placeholder on top of a hosted field).
 const LAST_CLICK = new Map();
 async function focusedAtLastClick(tabId, frameId) {
   const p = LAST_CLICK.get(tabId);
   if (!p) return null;
   const at = await focusAtPointIn(tabId, p.x, p.y, true);
-  return at?.field ? (at.focused && at.frameId === (frameId || 0)) : null;
+  if (!at) return null;
+  if (at.field) return at.focused && at.frameId === (frameId || 0);
+  return frameId ? at.over === true && at.frameId === frameId : null;
+}
+// probeFocus's report with underPointer settled for the last coordinate click.
+async function settleClicked(tabId, f) {
+  if (!f.editable || (f.underPointer === true && !f.frameId)) return f;
+  const at = await focusedAtLastClick(tabId, f.frameId);
+  return at === null ? f : { ...f, underPointer: at };
 }
 
 // Runs in ONE frame (chrome.scripting, ISOLATED world): gives the text field at (x, y) —
 // frame-local CSS px — focus, as a real mousedown on it does (through open shadow roots; a
 // <label> gives its control). { iframe:true } when the point is on an iframe: the caller
-// goes one frame down. `look`: only say whether that field has focus, move nothing.
+// goes one frame down. `look`: only say whether that field has focus, move nothing. No field there:
+// `over` = the focused field is the only one drawn in the clicked element, or in this whole sub-frame.
 // Self-contained (chrome.scripting serializes it).
 function focusAtPoint(x, y, look) {
   const deep = (root, get) => { let el = get(root); for (let d = 0; d < 20 && el && el.shadowRoot; d++) { const inner = get(el.shadowRoot); if (!inner || inner === el) break; el = inner; } return el; };
@@ -202,7 +212,15 @@ function focusAtPoint(x, y, look) {
   let f = el.closest && el.closest('input,textarea,[contenteditable]:not([contenteditable=false])');
   const lab = el.closest && el.closest('label');
   if (!f && lab && lab.control) f = lab.control;
-  if (!f || f.disabled || f.readOnly || (f.tagName === 'INPUT' && /^(checkbox|radio|button|submit|reset|file|image|range|color|hidden)$/i.test(f.type || ''))) return { field: false };
+  if (!f || f.disabled || f.readOnly || (f.tagName === 'INPUT' && /^(checkbox|radio|button|submit|reset|file|image|range|color|hidden)$/i.test(f.type || ''))) {
+    const a = deep(document, (r) => r.activeElement);
+    // fields a person can see: Primer's hosted page also holds 2px autofill inputs for the other card fields
+    const drawn = (root) => { const out = [], walk = (r) => { for (const e of r.querySelectorAll('*')) {
+      if (e.matches('input:not([type=hidden]),textarea,select,[contenteditable]:not([contenteditable=false])')) { const b = e.getBoundingClientRect(); if (b.width >= 10 && b.height >= 8) out.push(e); }
+      if (e.shadowRoot) walk(e.shadowRoot); } }; walk(root); return out; };
+    const only = (root) => { const d = drawn(root); return d.length === 1 && d[0] === a; };
+    return { field: false, over: !!a && a !== document.body && (only(el) || (window !== window.top && only(document))) };
+  }
   const active = () => deep(document, (r) => r.activeElement);
   if (active() === f) return { field: true, focused: true };
   if (look) return { field: true, focused: false };

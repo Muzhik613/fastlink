@@ -38,7 +38,10 @@ function readChallenge(srcRe, nameRe) {
     return false;
   };
   const boxes = [];
-  for (const f of document.querySelectorAll('iframe')) {
+  const frames = [...document.querySelectorAll('iframe')];   // … and those inside open shadow roots
+  const shadows = (root) => { for (const el of root.querySelectorAll('*')) if (el.shadowRoot) { frames.push(...el.shadowRoot.querySelectorAll('iframe')); shadows(el.shadowRoot); } };
+  shadows(document);
+  for (const f of frames) {
     const src = f.src || '';
     if (f.checkVisibility && !f.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
     const r = f.getBoundingClientRect();
