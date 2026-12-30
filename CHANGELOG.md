@@ -20,6 +20,7 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **Not changed:** fast_click_xy stays blocked by the guard hook on Alex's Mac (aa.com, 08-17); fast_fill now reaches these fields. Captcha crop (`handoff.js`) still skips shadow roots.
 - **Verified:** new `e2e-primer.mjs` 15/15, also with Primer's real hosted-input.html 2.67.0 (`PRIMER_HTML`), in a background tab and in a real window; 0.4.85 fails 4 of them.
 - **Live:** mac 0.4.86-operator 12-29 21:21 CT, reading checked. mac-2 was offline: the files are in place, it loads them when that Chrome starts. Rollback: `~/Backups/fastlink-fast-ext-0.4.85-20261229.tgz` on that Mac. Feed: not released (stays 0.4.83).
+- **Live finding, 12-29 21:30:** on GlassesUSA the frames were still missing until the tab was drawn. The site uses `@primer-io/primer-js`, which mounts its iframes only after a requestAnimationFrame, and that never fires in an inactive tab or a minimized window. One `fast_screenshot` draws the tab; then all 3 frames were listed. e2e-primer uses the older checkout-web page and does not cover this.
 - **Open (already in 0.4.85, fixed on branch job-2349-shadow-frames for 0.4.87):** the money guard does not see a pay button inside a shadow root when it is clicked by coordinates (also fast_click_xy inside fast_batch), nor a newline typed in a hosted card field there. e2e-iframe `/nx` fails on 0.4.85 too.
 
 ## 2026-12-27 — extension 0.4.85: a subscribe button at a checkout is a payment (money guard, job 1819)
