@@ -299,7 +299,18 @@ function frameProbe(needle, maxKids) {
   }
   if (found) return { url, found, kids: [] };
   const kids = [];
-  const els = document.querySelectorAll('iframe,frame');
+  // The page's own frames, then those inside open shadow roots (GlassesUSA's Primer card
+  // fields, 12-29: querySelectorAll does not enter a shadow root, so no frame was listed).
+  const els = Array.from(document.querySelectorAll('iframe,frame'));
+  const s0 = Date.now(), roots = [document];
+  search: for (let r = 0; r < roots.length; r++) {
+    const all = roots[r].querySelectorAll('*');
+    for (let i = 0; i < all.length; i++) {
+      if ((i & 1023) === 1023 && Date.now() - s0 > 40) break search;
+      const sr = all[i].shadowRoot;
+      if (sr) { roots.push(sr); els.push(...sr.querySelectorAll('iframe,frame')); }
+    }
+  }
   const vw = window.innerWidth || 0, vh = window.innerHeight || 0;
   // element → its index in window.frames: the identity of a frame that
   // redirected away from its src (matchChildFrames)

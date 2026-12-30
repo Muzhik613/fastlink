@@ -142,6 +142,7 @@ export async function clickXY({ x, y, button, clickCount, tabId: callTabId }) {
     await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...base });
     await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...base, buttons: 0 });
   }
+  LAST_CLICK.set(tabId, { x, y });
   const out = { clickedAt: { x, y }, button: btn, clickCount: count };
   // WHERE FOCUS LANDED. A coordinate click is how a caller focuses a field it
   // cannot name, and the fast_type that follows REFUSES when nothing editable
@@ -156,7 +157,11 @@ export async function clickXY({ x, y, button, clickCount, tabId: callTabId }) {
     // The click left focus off the field it hit (fb#43, Amazon's customization dialog: focus
     // stayed on the dialog's Close button while the field sat in a same-origin iframe): move
     // it there, as a real mousedown on a field does.
-    if (btn === 'left' && (!f.editable || f.underPointer === false) && (await focusAtPointIn(tabId, x, y))?.focused) f = await probeFocus(tabId);
+    let at = null;
+    if (btn === 'left' && (!f.editable || f.underPointer === false) && (at = await focusAtPointIn(tabId, x, y))?.focused) f = await probeFocus(tabId);
+    // Focus is on the very field at the clicked point: hover said otherwise, and hover is wrong here
+    // (no :hover in the frame of a window that is not in front). The point decides.
+    if (f.underPointer === false && at?.focused && at.frameId === f.frameId) f.underPointer = true;
     out.focused = { tag: f.tag, editable: !!f.editable };
     if (f.type) out.focused.type = f.type;
     if (f.label) out.focused.label = f.label;
@@ -172,11 +177,24 @@ export async function clickXY({ x, y, button, clickCount, tabId: callTabId }) {
   return out;
 }
 
+// tabId → the last coordinate click's point. fast_type {force} asks whether the field that is there
+// now holds focus: true / false, or null when no text field is there (then hover decides). Hover
+// alone is wrong in cross-origin frames: a frame can miss it (Primer card fields, 12-29) or keep it
+// after the pointer went to the next frame.
+const LAST_CLICK = new Map();
+async function focusedAtLastClick(tabId, frameId) {
+  const p = LAST_CLICK.get(tabId);
+  if (!p) return null;
+  const at = await focusAtPointIn(tabId, p.x, p.y, true);
+  return at?.field ? (at.focused && at.frameId === (frameId || 0)) : null;
+}
+
 // Runs in ONE frame (chrome.scripting, ISOLATED world): gives the text field at (x, y) —
 // frame-local CSS px — focus, as a real mousedown on it does (through open shadow roots; a
 // <label> gives its control). { iframe:true } when the point is on an iframe: the caller
-// goes one frame down. Self-contained (chrome.scripting serializes it).
-function focusAtPoint(x, y) {
+// goes one frame down. `look`: only say whether that field has focus, move nothing.
+// Self-contained (chrome.scripting serializes it).
+function focusAtPoint(x, y, look) {
   const deep = (root, get) => { let el = get(root); for (let d = 0; d < 20 && el && el.shadowRoot; d++) { const inner = get(el.shadowRoot); if (!inner || inner === el) break; el = inner; } return el; };
   const el = deep(document, (r) => r.elementFromPoint(x, y));
   if (!el) return { field: false };
@@ -187,6 +205,7 @@ function focusAtPoint(x, y) {
   if (!f || f.disabled || f.readOnly || (f.tagName === 'INPUT' && /^(checkbox|radio|button|submit|reset|file|image|range|color|hidden)$/i.test(f.type || ''))) return { field: false };
   const active = () => deep(document, (r) => r.activeElement);
   if (active() === f) return { field: true, focused: true };
+  if (look) return { field: true, focused: false };
   try { f.focus({ preventScroll: true }); } catch {}
   const on = active() === f;
   // a window without focus moves activeElement but fires no focus events: send them
@@ -197,12 +216,12 @@ function focusAtPoint(x, y) {
 }
 // focusAtPoint from the top document down the frames under (x, y) (top-page CSS px), one
 // frame per level. Null when no field could be reached there.
-async function focusAtPointIn(tabId, x, y) {
+async function focusAtPointIn(tabId, x, y, look = false) {
   let frameId = 0, lx = x, ly = y, targets = null;
   for (let depth = 0; depth < 4; depth++) {
     let v = null;
-    try { [{ result: v }] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, world: 'ISOLATED', func: focusAtPoint, args: [lx, ly] }); } catch { return null; }
-    if (!v || !v.iframe) return v;
+    try { [{ result: v }] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, world: 'ISOLATED', func: focusAtPoint, args: [lx, ly, look] }); } catch { return null; }
+    if (!v || !v.iframe) return v && { ...v, frameId };
     if (!targets) targets = (await frameTargets({ tabId })).targets;
     const under = targets.filter((t) => t.parent === frameId && x >= t.box.x && x < t.box.x + t.box.w && y >= t.box.y && y < t.box.y + t.box.h);
     if (under.length !== 1) return null;
@@ -650,7 +669,7 @@ export async function typeText({ text, clear, force, allowIframe, tabId: callTab
   }
 
   // A coordinate-focused write must land in what was clicked (see args.force).
-  if (forced && el.editable && el.underPointer === false) {
+  if (forced && el.editable && !((await focusedAtLastClick(tabId, el.frameId)) ?? el.underPointer !== false)) {
     return {
       error: `fast_type: the click did not focus its target — focus is still on ${describeFocus(el)}${el.value ? ` (holding ${JSON.stringify(el.value)})` : ''}, which is not under the pointer, so nothing was typed`,
       code: 'focus_not_on_clicked_target',

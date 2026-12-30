@@ -11,6 +11,15 @@ what a prior change already fixed, so we don't reintroduce a bug we already solv
 - **What:** `sheet.js` clickAt (mouseMoved / mousePressed / mouseReleased at sheet coordinates) was deleted in the 0.4.43 frame-reader rewrite, so every fast_click / fast_click_xy on a sheet threw "clickAt is not defined". Restored; `test/sheet.test.js` now drives snapshot + clicks with a stubbed chrome.debugger.
 - **Why:** uber-android 15:36 (Mama sheet-test, opening the card list).
 
+## 2026-12-29 — extension 0.4.86: card frames inside shadow DOM (Primer); fast_type force goes by the clicked point (job 2348)
+- **What:**
+  - `frames.js` `frameProbe` also lists iframes inside open shadow roots (nested ones too, 40 ms budget), so snapshot, fill, click, select, wait and `frame:` reach them.
+  - `input.js`: `fast_type {force}` asks which text field is at the last fast_click_xy point and whether it holds focus; only when no text field is there does `:hover` decide, as before. fast_click_xy's wrong-field hint follows the same check.
+  - `cardMask.js`: `primer.io` is a payment host (fields masked, payment gate sees it), and `payFrameShows` looks inside shadow roots.
+- **Why:** GlassesUSA checkout on mac, 0.4.85: the sdk.primer.io card fields sit in a shadow root; no frame was listed, and fast_type refused with focus_not_on_clicked_target. The false `:hover` was not reproduced here; the opposite was: a frame keeps `:hover` after the pointer left, and force typed into a field that was not the clicked one.
+- **Not changed:** fast_click_xy stays blocked by the guard hook on Alex's Mac (aa.com, 08-17); fast_fill now reaches these fields. Captcha crop (`handoff.js`) still skips shadow roots.
+- **Verified:** new `e2e-primer.mjs` 15/15, also with Primer's real hosted-input.html 2.67.0 (`PRIMER_HTML`), in a background tab and in a real window; 0.4.85 fails 4 of them.
+
 ## 2026-12-27 — extension 0.4.85: a subscribe button at a checkout is a payment (money guard, job 1819)
 - **What:** `cardMask.js` `subscribes`: Subscribe / Upgrade / Renew / Reactivate / Join / Become a member / Start (get, try) … plan, trial, subscription, membership need a money approval when the page is a checkout (a card field, a VISIBLE payment-provider frame, Stripe's hosted checkout, or a stated total due). Elsewhere (a price list, a newsletter box) they stay free. An approved one always spends the approval. Operator build only; not on the feed.
 - **Why:** Sync.so 12/25: "subscribe · $5.00" charged a card with no approval check and no SPENT line. Closes the "Open" line of 0.4.84.

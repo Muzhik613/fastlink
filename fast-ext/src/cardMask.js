@@ -48,6 +48,7 @@
     'globalpay.com', 'heartlandportico.com', 'convergepay.com', 'moneris.com',
     'payeezy.com', 'firstdata.com', 'safecharge.com', 'nuvei.com', 'mercadopago.com',
     'bambora.com', 'paysafe.com', 'paddle.com',
+    'primer.io',                                                     // Primer hosted inputs (sdk.primer.io, GlassesUSA)
   ];
   const hostOf = (url) => { try { return new URL(String(url)).hostname.toLowerCase(); } catch { return ''; } };
   const isPaymentUrl = (url) => {
@@ -231,9 +232,18 @@
   // card field or a visible payment frame on the page, a hosted checkout, or a stated total due.
   const SUBSCRIBE_RE = /\b(?:subscribe|upgrade|renew|reactivate|join|become\s+a\s+member|activate\s+(?:my\s+|your\s+)?(?:plan|membership|subscription)|(?:start|begin|get|try)\b[^\n]{0,30}?\b(?:plan|trial|subscription|membership))\b/i;
   const DUE_RE = /\b(?:due\s+(?:today|now)|total\s+due|charged\s+to\s+(?:your|the)\b)/i;
+  // The iframes under `root`, those inside open shadow roots too (Primer mounts its card frames there).
+  function framesIn(root) {
+    const out = [], roots = [root];
+    for (let r = 0; r < roots.length; r++) {
+      out.push(...roots[r].querySelectorAll('iframe'));
+      for (const el of roots[r].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
+    }
+    return out;
+  }
   function payFrameShows(doc) {
     try {
-      return Array.from(doc.querySelectorAll('iframe')).some((f) => {
+      return framesIn(doc).some((f) => {
         if (!isPaymentUrl(f.src)) return false;
         const r = f.getBoundingClientRect();   // Stripe also keeps 1px helper frames on every page of a site
         return r.width >= 100 && r.height >= 20;
